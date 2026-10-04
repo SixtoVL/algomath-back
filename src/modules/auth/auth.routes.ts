@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { authLimiter } from '../../middleware/rateLimit.js'
 import { clearAuthCookies, REFRESH_COOKIE, setAuthCookies } from '../../shared/cookies.js'
 import {
   signAccessToken,
@@ -68,7 +69,7 @@ authRouter.get('/invitation', async (req: Request, res: Response) => {
   res.json({ invitation: { email: invitation.email, role: role?.name } })
 })
 
-authRouter.post('/register', async (req: Request, res: Response) => {
+authRouter.post('/register', authLimiter, async (req: Request, res: Response) => {
   const parsed = registerSchema.safeParse(req.body)
   if (!parsed.success) {
     throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
@@ -105,7 +106,7 @@ authRouter.post('/register', async (req: Request, res: Response) => {
     .json({ user: { id: userId, email: invitation.email, name: parsed.data.name } })
 })
 
-authRouter.post('/login', async (req: Request, res: Response) => {
+authRouter.post('/login', authLimiter, async (req: Request, res: Response) => {
   const parsed = loginSchema.safeParse(req.body)
   if (!parsed.success) {
     throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
@@ -136,7 +137,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   })
 })
 
-authRouter.post('/refresh', async (req: Request, res: Response) => {
+authRouter.post('/refresh', authLimiter, async (req: Request, res: Response) => {
   const raw = req.cookies?.[REFRESH_COOKIE] as string | undefined
   if (!raw) {
     throw createError('No autenticado', 401, 'UNAUTHENTICATED')

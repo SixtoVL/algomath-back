@@ -1,19 +1,46 @@
-Archivo app.ts
-import express, { Request, Response, NextFunction } from 'express';
-import cors from 'cors';
+import cookieParser from 'cookie-parser'
+import cors from 'cors'
+import express from 'express'
+import type { Express } from 'express'
+import rateLimit from 'express-rate-limit'
+import helmet from 'helmet'
+import { env } from './config/env.js'
+import { errorHandler, notFoundHandler, requestId } from './middleware/errors.js'
+import { healthRouter } from './modules/health/health.routes.js'
 
-const app = express();
+const globalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+})
 
-app.use(cors());
-app.use(express.json());
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: {
+    error: { code: 'RATE_LIMITED', message: 'Demasiadas peticiones, intenta más tarde' },
+  },
+})
 
-app.get('/health', (req: Request, res: Response) => {
-  res.status(200).json({ status: 'ok' });
-});
+export function createApp(): Express {
+  const app = express()
 
-app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-  console.error('Error no manejado:', err);
-  res.status(500).json({ error: 'Internal server error' });
-});
+  app.disable('x-powered-by')
+  app.use(helmet())
+  app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }))
+  app.use(express.json({ limit: '1mb' }))
+  app.use(cookieParser())
+  app.use(requestId)
+  app.use(globalLimiter)
 
-export default app;
+  app.use('/api/auth', authLimiter)
+  app.use('/api/health', healthRouter)
+
+  app.use(notFoundHandler)
+  app.use(errorHandler)
+
+  return app
+}

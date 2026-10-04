@@ -1,8 +1,13 @@
-import app from "./app.js";
-import { createServer } from "http";
+import { createServer } from 'node:http'
+import { createApp } from './app.js'
+import { env } from './config/env.js'
+import { logger } from './shared/logger.js'
 
-const server = createServer(app);
+const app = createApp()
+const server = createServer(app)
 
-server.listen(3000, () => {
-  console.log("Servidor corriendo en puerto 3000");
-});
+server.listen(env.PORT, () => {
+  logger.info(`Servidor corriendo en puerto ${env.PORT}`, {
+    env: env.NODE_ENV,
+  })
+})

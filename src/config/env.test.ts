@@ -6,10 +6,13 @@ const validEnv: Record<string, string> = {
   DB_HOST: '127.0.0.1',
   DB_PORT: '3306',
   DB_NAME: 'algomath_test',
+  DB_NAME_TEST: 'algomath_test_e2e',
   DB_USER: 'root',
   DB_PASSWORD: 'secret',
-  JWT_SECRET: '1234567890abcdef',
-  JWT_EXPIRES_IN: '1d',
+  JWT_ACCESS_SECRET: '1234567890abcdef',
+  JWT_REFRESH_SECRET: 'abcdef1234567890',
+  ACCESS_TOKEN_TTL: '15m',
+  REFRESH_TOKEN_TTL: '30d',
   CORS_ORIGIN: 'http://localhost:5173',
   COOKIE_SECURE: 'false',
   UPLOAD_DIR: 'uploads',
@@ -39,9 +42,13 @@ describe('config/env', () => {
     expect(env.COOKIE_SECURE).toBe(false)
   })
 
-  it('rechaza JWT_SECRET ausente o corto', async () => {
-    await expect(loadEnvWith({ JWT_SECRET: undefined })).rejects.toThrow(/JWT_SECRET/)
-    await expect(loadEnvWith({ JWT_SECRET: 'corto' })).rejects.toThrow(/JWT_SECRET/)
+  it('rechaza secretos JWT ausentes o cortos', async () => {
+    await expect(loadEnvWith({ JWT_ACCESS_SECRET: undefined })).rejects.toThrow(
+      /JWT_ACCESS_SECRET/,
+    )
+    await expect(loadEnvWith({ JWT_ACCESS_SECRET: 'corto' })).rejects.toThrow(
+      /JWT_ACCESS_SECRET/,
+    )
   })
 
   it('rechaza DB_HOST ausente', async () => {

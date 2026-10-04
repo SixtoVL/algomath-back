@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "vitest run",
+    "test": "tsx --env-file=.env ./node_modules/vitest/vitest.mjs run",
     "migrate": "tsx --env-file=.env ./node_modules/knex/bin/cli.js migrate:latest",
     "migrate:rollback": "tsx --env-file=.env ./node_modules/knex/bin/cli.js migrate:rollback",
     "seed": "tsx --env-file=.env ./node_modules/knex/bin/cli.js seed:run"
@@ -43,6 +43,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.0",
     "helmet": "^8.3.0",
+    "jose": "^6.2.12",
     "knex": "^3.3.0",
     "multer": "^2.4.0",
     "mysql2": "^3.24.5",

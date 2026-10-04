@@ -7,11 +7,18 @@ const envSchema = z.object({
   DB_HOST: z.string().min(1, 'DB_HOST es obligatorio'),
   DB_PORT: z.coerce.number().int().positive().default(3306),
   DB_NAME: z.string().min(1, 'DB_NAME es obligatorio'),
+  DB_NAME_TEST: z.string().min(1).optional(),
   DB_USER: z.string().min(1, 'DB_USER es obligatorio'),
   DB_PASSWORD: z.string().default(''),
 
-  JWT_SECRET: z.string().min(16, 'JWT_SECRET debe tener al menos 16 caracteres'),
-  JWT_EXPIRES_IN: z.string().min(1).default('1d'),
+  JWT_ACCESS_SECRET: z
+    .string()
+    .min(16, 'JWT_ACCESS_SECRET debe tener al menos 16 caracteres'),
+  JWT_REFRESH_SECRET: z
+    .string()
+    .min(16, 'JWT_REFRESH_SECRET debe tener al menos 16 caracteres'),
+  ACCESS_TOKEN_TTL: z.string().min(1).default('15m'),
+  REFRESH_TOKEN_TTL: z.string().min(1).default('30d'),
 
   CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
   COOKIE_SECURE: z.stringbool().default(false),

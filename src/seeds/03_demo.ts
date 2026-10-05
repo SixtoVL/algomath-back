@@ -12,16 +12,10 @@ $$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$
 `
 
 export async function seed(knex: Knex): Promise<void> {
-  const existing = await knex('note').where({ slug: 'limites-laterales' }).first()
-  if (existing) {
-    return
-  }
-
   const admin = await knex('user').where({ email: process.env.ADMIN_EMAIL }).first()
 
-  const [noteId] = await knex('note').insert({
+  const demoRow = {
     title: 'Límites laterales',
-    slug: 'limites-laterales',
     excerpt: 'Cuándo un límite existe: los laterales coinciden.',
     level: 'Intermedio',
     duration: '2 h',
@@ -31,9 +25,22 @@ export async function seed(knex: Knex): Promise<void> {
     search_text: 'Presentación cálculo cambio acumulación límites derivadas integrales',
     status: 'PUBLISHED',
     visibility: 'PUBLIC',
-    created_by: admin?.id ?? null,
     published_at: knex.fn.now(),
-  })
+  }
+
+  let note = await knex('note').where({ slug: 'limites-laterales' }).first()
+  let noteId: number
+  if (!note) {
+    const [id] = await knex('note').insert({
+      ...demoRow,
+      slug: 'limites-laterales',
+      created_by: admin?.id ?? null,
+    })
+    noteId = id as number
+  } else {
+    noteId = note.id as number
+    await knex('note').where({ id: noteId }).update(demoRow)
+  }
 
   const demoTopics = [
     {
@@ -59,6 +66,8 @@ export async function seed(knex: Knex): Promise<void> {
       .first()
     if (!exists) {
       await knex('topic').insert({ ...topic, note_id: noteId, sort_order: position })
+    } else {
+      await knex('topic').where({ id: exists.id }).update({ ...topic, sort_order: position })
     }
   }
 

@@ -7,8 +7,10 @@ import { env } from './config/env.js'
 import { requireOrigin } from './middleware/auth.js'
 import { errorHandler, notFoundHandler, requestId } from './middleware/errors.js'
 import { globalLimiter } from './middleware/rateLimit.js'
+import { adminRouter } from './modules/admin/admin.routes.js'
 import { authRouter } from './modules/auth/auth.routes.js'
 import { coursesRouter } from './modules/courses/courses.routes.js'
+import { filesRouter } from './modules/files/files.routes.js'
 import { healthRouter } from './modules/health/health.routes.js'
 import { invitationsRouter } from './modules/invitations/invitations.routes.js'
 import { topicsRouter } from './modules/topics/topics.routes.js'
@@ -20,17 +22,19 @@ export function createApp(): Express {
   app.disable('x-powered-by')
   app.use(helmet())
   app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }))
-  app.use(express.json({ limit: '1mb' }))
+  app.use(express.json({ limit: '10mb' }))
   app.use(cookieParser())
   app.use(requestId)
   app.use(globalLimiter)
   app.use(requireOrigin)
 
   app.use('/api/auth', authRouter)
+  app.use('/api/admin', adminRouter)
   app.use('/api/health', healthRouter)
   app.use('/api/invitations', invitationsRouter)
   app.use('/api/users', usersRouter)
   app.use('/api/courses', coursesRouter)
+  app.use('/api/files', filesRouter)
   app.use('/api', topicsRouter)
 
   app.use(notFoundHandler)

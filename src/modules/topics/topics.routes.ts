@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { renderMarkdown } from '../../shared/markdown.js'
+import { refreshAutoTopicPdf } from './topicPdf.js'
 
 const RESERVED_SLUGS = ['topics', 'related', 'neighbors', 'reorder', 'nuevo']
 
@@ -22,11 +24,26 @@ const topicSchema = z.object({
   slug: slugSchema,
   excerpt: z.string().max(2000).optional(),
   content_md: z.string().min(1),
-  content_html: z.string().default(''),
-  search_text: z.string().default(''),
 })
 
-const topicPatchSchema = topicSchema.partial()
+const topicPatchSchema = topicSchema.partial().extend({
+  pdf_url: z
+    .string()
+    .trim()
+    .max(500)
+    .nullable()
+    .optional()
+    .refine(
+      (url) =>
+        url === null ||
+        url === undefined ||
+        url.startsWith('/api/files/') ||
+        url.startsWith('https://') ||
+        url.startsWith('http://'),
+      { message: 'URL de PDF inválida' },
+    ),
+  pdf_source: z.enum(['auto', 'manual']).optional(),
+})
 
 const reorderSchema = z.object({
   order: z.array(z.number().int().positive()).min(1),
@@ -53,7 +70,14 @@ topicsRouter.get('/courses/:slug/topics', async (req: Request, res: Response) =>
   const course = await findPublicCourse(req.params.slug)
   assertReadable(course)
   const topics = await db('topic')
-    .select('topic.id', 'topic.title', 'topic.slug', 'topic.excerpt', 'topic.sort_order')
+    .select(
+      'topic.id',
+      'topic.title',
+      'topic.slug',
+      'topic.excerpt',
+      'topic.pdf_url',
+      'topic.sort_order',
+    )
     .where({ 'topic.note_id': course.id })
     .orderBy('topic.sort_order', 'asc')
   return res.json({ topics })
@@ -69,6 +93,8 @@ topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response
       'topic.slug',
       'topic.excerpt',
       'topic.content_html',
+      'topic.pdf_url',
+      'topic.pdf_source',
       'topic.sort_order',
     )
     .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
@@ -101,6 +127,7 @@ topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response
       title: topic.title,
       excerpt: topic.excerpt,
       content_html: topic.content_html,
+      pdf_url: topic.pdf_url,
     },
     prev: prev ? { slug: prev.slug, title: prev.title } : null,
     next: next ? { slug: next.slug, title: next.title } : null,
@@ -131,11 +158,15 @@ topicsRouter.post('/courses/:slug/topics',
         slug: parsed.data.slug,
         excerpt: parsed.data.excerpt ?? null,
         content_md: parsed.data.content_md,
-        content_html: parsed.data.content_html,
-        search_text: parsed.data.search_text,
+        // El servidor siempre deriva el HTML: nunca se confía en el del cliente.
+        ...(await renderMarkdown(parsed.data.content_md)),
         sort_order: maxOrder + 1,
       })
-      return res.status(201).json({ topic: { id, slug: parsed.data.slug } })
+      const pdf = await refreshAutoTopicPdf(id, req.user?.id ?? null)
+      return res.status(201).json({
+        topic: { id, slug: parsed.data.slug },
+        pdf: { generated: pdf.generated },
+      })
     } catch (error: unknown) {
       if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
         throw createError('Ese slug ya existe en este curso', 409, 'CONFLICT')
@@ -161,6 +192,9 @@ topicsRouter.patch('/courses/:slug/:topicSlug',
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) patch[key] = value
     }
+    if (patch.content_md !== undefined) {
+      Object.assign(patch, await renderMarkdown(patch.content_md as string))
+    }
     if (Object.keys(patch).length === 0) {
       throw createError('Nada que actualizar', 400, 'VALIDATION_ERROR')
     }
@@ -177,7 +211,46 @@ topicsRouter.patch('/courses/:slug/:topicSlug',
       }
       throw error
     }
-    return res.json({ ok: true })
+    let pdfGenerated = false
+    if ('content_html' in patch || 'title' in patch) {
+      const row = await db('topic')
+        .select('topic.id')
+        .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+        .first()
+      if (row) {
+        pdfGenerated = (await refreshAutoTopicPdf(row.id, req.user?.id ?? null)).generated
+      }
+    }
+    return res.json({ ok: true, pdf: { generated: pdfGenerated } })
+  },
+)
+
+topicsRouter.post(
+  '/courses/:slug/:topicSlug/pdf/regenerate',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const course = await db('note').select('note.id').where('note.slug', req.params.slug).first()
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const topic = await db('topic')
+      .select('topic.id')
+      .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+      .first()
+    if (!topic) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    await db('topic').where({ id: topic.id }).update({ pdf_source: 'auto' })
+    const result = await refreshAutoTopicPdf(topic.id, req.user?.id ?? null)
+    if (!result.generated) {
+      throw createError(
+        'No se pudo generar el PDF (contenido vacío o curso no publicado)',
+        422,
+        'PDF_FAILED',
+      )
+    }
+    return res.json({ ok: true, pdf_url: result.url })
   },
 )
 

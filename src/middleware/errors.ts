@@ -3,6 +3,8 @@ import type { NextFunction, Request, Response } from 'express'
 
 export interface AppError extends Error {
   statusCode?: number
+  status?: number
+  type?: string
   code?: string
 }
 
@@ -36,7 +38,16 @@ export function errorHandler(
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   _next: NextFunction,
 ): void {
-  const statusCode = err.statusCode ?? 500
+  if (err.type === 'entity.too.large') {
+    res.status(413).json({
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'El contenido es demasiado largo (máximo 10 MB por petición).',
+      },
+    })
+    return
+  }
+  const statusCode = err.statusCode ?? err.status ?? 500
   const code = err.code ?? 'INTERNAL_ERROR'
   const message = statusCode >= 500 ? 'Error interno del servidor' : err.message
 

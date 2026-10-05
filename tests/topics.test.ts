@@ -98,12 +98,40 @@ afterAll(async () => {
     await db('note_tag').whereIn('note_id', ids).del()
     await db('note').whereIn('id', ids).del()
   }
+  const testUsers = await db('user')
+    .select('id')
+    .where('email', 'like', `%-%${SUFFIX}@example.com`)
+  const userIds = testUsers.map((row: { id: number }) => row.id)
+  if (userIds.length > 0) {
+    const files = await db('file').select('storage_key').whereIn('uploaded_by', userIds)
+    await db('file').whereIn('uploaded_by', userIds).del()
+    const { LocalStorageProvider } = await import('../src/shared/storage.js')
+    const { env } = await import('../src/config/env.js')
+    const storage = new LocalStorageProvider(env.UPLOAD_DIR)
+    for (const file of files as { storage_key: string }[]) {
+      await storage.remove(file.storage_key).catch(() => undefined)
+    }
+  }
   await db('refresh_token').del()
   await db('user').where('email', 'like', `%-%${SUFFIX}@example.com`).del()
+  const { closePdfBrowser } = await import('../src/shared/pdf.js')
+  await closePdfBrowser()
   await db.destroy()
 })
 
 describe('temario público', () => {
+  it('el listado incluye nivel, duración, portada y conteo de temas', async () => {
+    const res = await request(app).get('/api/courses').expect(200)
+    const course = res.body.courses.find(
+      (item: { slug: string }) => item.slug === `curso-${SUFFIX}`,
+    )
+    expect(course).toBeDefined()
+    expect(course.level).toBe('Intermedio')
+    expect(course.duration).toBe('6 h')
+    expect(course.cover_image).toBe('https://ejemplo.test/portada.svg')
+    expect(Number(course.topics_count)).toBe(3)
+  })
+
   it('el detalle del curso incluye temario ordenado y nuevos campos', async () => {
     const res = await request(app).get(`/api/courses/curso-${SUFFIX}`).expect(200)
     expect(res.body.course.level).toBe('Intermedio')
@@ -235,5 +263,56 @@ describe('temario admin', () => {
       .set('Cookie', cookies)
       .send({ order: before.map((row: { id: number }) => row.id) })
       .expect(200)
+  })
+
+  it('regenerar crea el PDF y el manual lo congela', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    const slug = `tema-uno-${SUFFIX}`
+
+    const regen = await request(app)
+      .post(`/api/courses/curso-${SUFFIX}/${slug}/pdf/regenerate`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(regen.body.pdf_url).toMatch(/^\/api\/files\//)
+    const firstUrl = regen.body.pdf_url as string
+
+    const served = await request(app).get(firstUrl).expect(200)
+    expect(served.headers['content-type']).toContain('application/pdf')
+
+    await request(app)
+      .patch(`/api/courses/curso-${SUFFIX}/${slug}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ pdf_url: firstUrl, pdf_source: 'manual' })
+      .expect(200)
+
+    await request(app)
+      .patch(`/api/courses/curso-${SUFFIX}/${slug}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ content_md: '# Cambiado', content_html: '<h1>Cambiado</h1>' })
+      .expect(200)
+    const locked = await db('topic').where({ slug }).first()
+    expect(locked.pdf_url).toBe(firstUrl)
+
+    const regen2 = await request(app)
+      .post(`/api/courses/curso-${SUFFIX}/${slug}/pdf/regenerate`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(regen2.body.pdf_url).not.toBe(firstUrl)
+    const reverted = await db('topic').where({ slug }).first()
+    expect(reverted.pdf_source).toBe('auto')
+  })
+
+  it('pdf_url con formato inválido responde 400', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    await request(app)
+      .patch(`/api/courses/curso-${SUFFIX}/tema-dos-${SUFFIX}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ pdf_url: 'ftp://malicioso/x.pdf' })
+      .expect(400)
   })
 })

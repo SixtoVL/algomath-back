@@ -11,7 +11,7 @@ import { authRouter } from './modules/auth/auth.routes.js'
 import { coursesRouter } from './modules/courses/courses.routes.js'
 import { healthRouter } from './modules/health/health.routes.js'
 import { invitationsRouter } from './modules/invitations/invitations.routes.js'
-import { subjectsRouter } from './modules/subjects/subjects.routes.js'
+import { topicsRouter } from './modules/topics/topics.routes.js'
 import { usersRouter } from './modules/users/users.routes.js'
 
 export function createApp(): Express {
@@ -30,8 +30,8 @@ export function createApp(): Express {
   app.use('/api/health', healthRouter)
   app.use('/api/invitations', invitationsRouter)
   app.use('/api/users', usersRouter)
-  app.use('/api/subjects', subjectsRouter)
   app.use('/api/courses', coursesRouter)
+  app.use('/api', topicsRouter)
 
   app.use(notFoundHandler)
   app.use(errorHandler)

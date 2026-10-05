@@ -1,0 +1,229 @@
+import { Router } from 'express'
+import type { Request, Response } from 'express'
+import { z } from 'zod'
+import { db } from '../../db/knex.js'
+import { requireAdmin, requireAuth } from '../../middleware/auth.js'
+import { createError } from '../../middleware/errors.js'
+
+const RESERVED_SLUGS = ['topics', 'related', 'neighbors', 'reorder', 'nuevo']
+
+const slugSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .regex(/^[a-z0-9-]+$/)
+  .refine((slug) => !RESERVED_SLUGS.includes(slug), {
+    message: 'Slug reservado',
+  })
+
+const topicSchema = z.object({
+  title: z.string().trim().min(1).max(255),
+  slug: slugSchema,
+  excerpt: z.string().max(2000).optional(),
+  content_md: z.string().min(1),
+  content_html: z.string().default(''),
+  search_text: z.string().default(''),
+})
+
+const topicPatchSchema = topicSchema.partial()
+
+const reorderSchema = z.object({
+  order: z.array(z.number().int().positive()).min(1),
+})
+
+async function findPublicCourse(courseSlug: string | string[]) {
+  const slug = Array.isArray(courseSlug) ? courseSlug[0] : courseSlug
+  return db('note')
+    .select('note.id', 'note.slug', 'note.title', 'note.status', 'note.visibility')
+    .where('note.slug', slug)
+    .whereNull('note.deleted_at')
+    .first()
+}
+
+function assertReadable(note: { status: string; visibility: string } | undefined) {
+  if (!note || note.status !== 'PUBLISHED' || note.visibility === 'PRIVATE') {
+    throw createError('Curso inexistente', 404, 'NOT_FOUND')
+  }
+}
+
+export const topicsRouter = Router()
+
+topicsRouter.get('/courses/:slug/topics', async (req: Request, res: Response) => {
+  const course = await findPublicCourse(req.params.slug)
+  assertReadable(course)
+  const topics = await db('topic')
+    .select('topic.id', 'topic.title', 'topic.slug', 'topic.excerpt', 'topic.sort_order')
+    .where({ 'topic.note_id': course.id })
+    .orderBy('topic.sort_order', 'asc')
+  return res.json({ topics })
+})
+
+topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response) => {
+  const course = await findPublicCourse(req.params.slug)
+  assertReadable(course)
+  const topic = await db('topic')
+    .select(
+      'topic.id',
+      'topic.title',
+      'topic.slug',
+      'topic.excerpt',
+      'topic.content_html',
+      'topic.sort_order',
+    )
+    .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+    .first()
+  if (!topic) {
+    throw createError('Tema inexistente', 404, 'NOT_FOUND')
+  }
+  if (course.visibility === 'PROTECTED') {
+    return res.json({
+      course: { slug: course.slug, title: course.title },
+      topic: {
+        slug: topic.slug,
+        title: topic.title,
+        excerpt: topic.excerpt,
+        teaser: true,
+      },
+    })
+  }
+  const siblings = await db('topic')
+    .select('topic.slug', 'topic.title', 'topic.sort_order')
+    .where({ 'topic.note_id': course.id })
+    .orderBy('topic.sort_order', 'asc')
+  const position = siblings.findIndex((sibling: { slug: string }) => sibling.slug === topic.slug)
+  const prev = position > 0 ? siblings[position - 1] : null
+  const next = position < siblings.length - 1 ? siblings[position + 1] : null
+  return res.json({
+    course: { slug: course.slug, title: course.title },
+    topic: {
+      slug: topic.slug,
+      title: topic.title,
+      excerpt: topic.excerpt,
+      content_html: topic.content_html,
+    },
+    prev: prev ? { slug: prev.slug, title: prev.title } : null,
+    next: next ? { slug: next.slug, title: next.title } : null,
+  })
+})
+
+topicsRouter.post('/courses/:slug/topics',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = topicSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const course = await db('note').select('note.id').where('note.slug', req.params.slug).first()
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const maxRow = await db('topic')
+      .where({ 'topic.note_id': course.id })
+      .max('topic.sort_order as maxOrder')
+      .first()
+    const maxOrder = Number(maxRow?.maxOrder ?? -1)
+    try {
+      const [id] = await db('topic').insert({
+        note_id: course.id,
+        title: parsed.data.title,
+        slug: parsed.data.slug,
+        excerpt: parsed.data.excerpt ?? null,
+        content_md: parsed.data.content_md,
+        content_html: parsed.data.content_html,
+        search_text: parsed.data.search_text,
+        sort_order: maxOrder + 1,
+      })
+      return res.status(201).json({ topic: { id, slug: parsed.data.slug } })
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+        throw createError('Ese slug ya existe en este curso', 409, 'CONFLICT')
+      }
+      throw error
+    }
+  },
+)
+
+topicsRouter.patch('/courses/:slug/:topicSlug',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = topicPatchSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const course = await db('note').select('note.id').where('note.slug', req.params.slug).first()
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const patch: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(parsed.data)) {
+      if (value !== undefined) patch[key] = value
+    }
+    if (Object.keys(patch).length === 0) {
+      throw createError('Nada que actualizar', 400, 'VALIDATION_ERROR')
+    }
+    try {
+      const updated = await db('topic')
+        .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+        .update(patch)
+      if (updated === 0) {
+        throw createError('Tema inexistente', 404, 'NOT_FOUND')
+      }
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+        throw createError('Ese slug ya existe en este curso', 409, 'CONFLICT')
+      }
+      throw error
+    }
+    return res.json({ ok: true })
+  },
+)
+
+topicsRouter.delete('/courses/:slug/:topicSlug',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const course = await db('note').select('note.id').where('note.slug', req.params.slug).first()
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const deleted = await db('topic')
+      .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+      .del()
+    if (deleted === 0) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    return res.status(204).end()
+  },
+)
+
+topicsRouter.put('/courses/:slug/topics/reorder',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = reorderSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const course = await db('note').select('note.id').where('note.slug', req.params.slug).first()
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const existing = await db('topic').select('topic.id').where({ 'topic.note_id': course.id })
+    const existingIds = new Set(existing.map((row: { id: number }) => row.id))
+    if (
+      parsed.data.order.length !== existingIds.size ||
+      !parsed.data.order.every((id) => existingIds.has(id))
+    ) {
+      throw createError('El orden debe incluir todos los temas del curso', 400, 'VALIDATION_ERROR')
+    }
+    await db.transaction(async (trx) => {
+      for (const [position, id] of parsed.data.order.entries()) {
+        await trx('topic').where({ id }).update({ sort_order: position })
+      }
+    })
+    return res.json({ ok: true })
+  },
+)

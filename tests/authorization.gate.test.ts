@@ -36,21 +36,7 @@ beforeAll(async () => {
   await createUser(`admin-${SUFFIX}@example.com`, 'ADMIN')
   await createUser(`user-${SUFFIX}@example.com`, 'USER')
 
-  await db('subject')
-    .where({ slug: `fisica-${SUFFIX}` })
-    .del()
-  const [subjectId] = await db('subject').insert({
-    name: 'Física gate',
-    slug: `fisica-${SUFFIX}`,
-    status: 'ACTIVE',
-    sort_order: 0,
-  })
-  const [topicId] = await db('topic').insert({
-    subject_id: subjectId,
-    parent_id: null,
-    name: 'Cinemática',
-    slug: `cinematica-${SUFFIX}`,
-  })
+  await db('note').where('slug', 'like', `%-%${SUFFIX}`).del()
 
   const rows = [
     { slug: `publico-${SUFFIX}`, status: 'PUBLISHED', visibility: 'PUBLIC' },
@@ -62,8 +48,6 @@ beforeAll(async () => {
   for (const row of rows) {
     await db('note').where({ slug: row.slug }).del()
     await db('note').insert({
-      subject_id: subjectId,
-      topic_id: topicId,
       title: row.slug,
       slug: row.slug,
       excerpt: 'Extracto',
@@ -80,8 +64,6 @@ afterAll(async () => {
   await db('note_tag').del()
   await db('note_revision').del()
   await db('note').where('slug', 'like', `%-%${SUFFIX}`).del()
-  await db('topic').where('slug', 'like', `%-%${SUFFIX}`).del()
-  await db('subject').where('slug', 'like', `%-%${SUFFIX}`).del()
   await db('refresh_token').del()
   await db('user').where('email', 'like', `%-%${SUFFIX}@example.com`).del()
   await db.destroy()
@@ -90,15 +72,11 @@ afterAll(async () => {
 describe('gate de autorización (§11.1)', () => {
   it('ADMIN puede crear un curso', async () => {
     const cookies = await login(`admin-${SUFFIX}@example.com`)
-    const subject = await db('subject')
-      .where({ slug: `fisica-${SUFFIX}` })
-      .first()
     const res = await request(app)
       .post('/api/courses')
       .set('Origin', ORIGIN)
       .set('Cookie', cookies)
       .send({
-        subject_id: subject.id,
         title: `Nuevo ${SUFFIX}`,
         slug: `nuevo-${SUFFIX}`,
         content_md: '# Nuevo',
@@ -112,15 +90,11 @@ describe('gate de autorización (§11.1)', () => {
 
   it('USER no puede crear un curso', async () => {
     const cookies = await login(`user-${SUFFIX}@example.com`)
-    const subject = await db('subject')
-      .where({ slug: `fisica-${SUFFIX}` })
-      .first()
     await request(app)
       .post('/api/courses')
       .set('Origin', ORIGIN)
       .set('Cookie', cookies)
       .send({
-        subject_id: subject.id,
         title: 'X',
         slug: `x-${SUFFIX}`,
         content_md: '# X',

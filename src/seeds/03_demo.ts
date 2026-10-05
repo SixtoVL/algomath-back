@@ -12,34 +12,20 @@ $$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$
 `
 
 export async function seed(knex: Knex): Promise<void> {
-  const existing = await knex('subject').where({ slug: 'calculo' }).first()
+  const existing = await knex('note').where({ slug: 'limites-laterales' }).first()
   if (existing) {
     return
   }
 
   const admin = await knex('user').where({ email: process.env.ADMIN_EMAIL }).first()
 
-  const [subjectId] = await knex('subject').insert({
-    name: 'Cálculo',
-    slug: 'calculo',
-    description: 'Límites, derivadas e integrales.',
-    status: 'ACTIVE',
-    sort_order: 0,
-  })
-
-  const [topicId] = await knex('topic').insert({
-    subject_id: subjectId,
-    parent_id: null,
-    name: 'Límites',
-    slug: 'limites',
-  })
-
-  await knex('note').insert({
-    subject_id: subjectId,
-    topic_id: topicId,
+  const [noteId] = await knex('note').insert({
     title: 'Límites laterales',
     slug: 'limites-laterales',
     excerpt: 'Cuándo un límite existe: los laterales coinciden.',
+    level: 'Intermedio',
+    duration: '2 h',
+    cover_image: null,
     content_md: demoContentMd,
     content_html: '<h2>Presentación</h2><p>Contenido de ejemplo del seed.</p>',
     search_text: 'Presentación cálculo cambio acumulación límites derivadas integrales',
@@ -48,4 +34,43 @@ export async function seed(knex: Knex): Promise<void> {
     created_by: admin?.id ?? null,
     published_at: knex.fn.now(),
   })
+
+  const demoTopics = [
+    {
+      title: 'Definición formal',
+      slug: 'definicion-formal',
+      excerpt: 'Épsilon y delta sin miedo.',
+      content_md: '## Definición formal\n\n$$\\lim_{x \\to a} f(x) = L$$',
+      content_html: '<h2>Definición formal</h2><p>Epsilon y delta sin miedo.</p>',
+      search_text: 'definición formal epsilon delta',
+    },
+    {
+      title: 'Límites laterales',
+      slug: 'laterales',
+      excerpt: 'Por izquierda y por derecha.',
+      content_md: '## Límites laterales\n\n$$\\lim_{x \\to a^-} f(x)$$',
+      content_html: '<h2>Límites laterales</h2><p>Por izquierda y por derecha.</p>',
+      search_text: 'límites laterales izquierda derecha',
+    },
+  ]
+  for (const [position, topic] of demoTopics.entries()) {
+    const exists = await knex('topic')
+      .where({ note_id: noteId, slug: topic.slug })
+      .first()
+    if (!exists) {
+      await knex('topic').insert({ ...topic, note_id: noteId, sort_order: position })
+    }
+  }
+
+  let tag = await knex('tag').where({ slug: 'calculo' }).first()
+  if (!tag) {
+    const [id] = await knex('tag').insert({ name: 'Cálculo', slug: 'calculo' })
+    tag = { id }
+  }
+  const existingLink = await knex('note_tag')
+    .where({ note_id: noteId, tag_id: tag.id })
+    .first()
+  if (!existingLink) {
+    await knex('note_tag').insert({ note_id: noteId, tag_id: tag.id })
+  }
 }

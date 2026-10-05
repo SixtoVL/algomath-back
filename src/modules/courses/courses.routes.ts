@@ -6,19 +6,19 @@ import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
 
 const listQuerySchema = z.object({
-  subject: z.string().max(140).optional(),
-  topic: z.string().max(140).optional(),
   q: z.string().max(200).optional(),
+  tag: z.string().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(12),
 })
 
 const createSchema = z.object({
-  subject_id: z.number().int().positive(),
-  topic_id: z.number().int().positive().nullable().optional(),
   title: z.string().trim().min(1).max(255),
-  slug: z.string().trim().min(1).max(255),
+  slug: z.string().trim().min(1).max(255).regex(/^[a-z0-9-]+$/),
   excerpt: z.string().max(2000).optional(),
+  level: z.enum(['Principiante', 'Intermedio', 'Avanzado']).optional(),
+  duration: z.string().trim().max(50).optional(),
+  cover_image: z.string().trim().max(500).optional(),
   content_md: z.string().min(1),
   content_html: z.string().default(''),
   search_text: z.string().default(''),
@@ -32,13 +32,23 @@ function publicFilter(query: ReturnType<typeof db>) {
 
 async function searchIds(term: string): Promise<number[] | null> {
   try {
-    const rows = await db('note')
+    const noteRows = await db('note')
       .select('note.id')
       .whereRaw(
         'MATCH(note.title, note.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)',
         [term],
       )
-    return rows.map((row: { id: number }) => row.id)
+    const topicRows = await db('topic')
+      .select('topic.note_id as id')
+      .whereRaw(
+        'MATCH(topic.title, topic.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)',
+        [term],
+      )
+    const ids = new Set<number>()
+    for (const row of [...noteRows, ...topicRows] as { id: number }[]) {
+      ids.add(row.id)
+    }
+    return [...ids]
   } catch {
     return null
   }
@@ -51,7 +61,7 @@ coursesRouter.get('/', async (req: Request, res: Response) => {
   if (!parsed.success) {
     throw createError('Parámetros inválidos', 400, 'VALIDATION_ERROR')
   }
-  const { subject, topic, q, page, limit } = parsed.data
+  const { q, tag, page, limit } = parsed.data
 
   let ids: number[] = []
   if (q && q.trim() !== '') {
@@ -71,26 +81,22 @@ coursesRouter.get('/', async (req: Request, res: Response) => {
   }
 
   const base = () => {
-    let query = db('note')
-      .join('subject', 'subject.id', 'note.subject_id')
-      .leftJoin('topic', 'topic.id', 'note.topic_id')
-      .select(
-        'note.slug',
-        'note.title',
-        'note.excerpt',
-        'subject.slug as subject',
-        'topic.slug as topic',
-        'note.published_at',
-      )
+    let query = db('note').select(
+      'note.slug',
+      'note.title',
+      'note.excerpt',
+      'note.level',
+      'note.published_at',
+    )
     query = publicFilter(query)
     if (ids.length > 0) {
       query = query.whereIn('note.id', ids)
     }
-    if (subject) {
-      query = query.where('subject.slug', subject)
-    }
-    if (topic) {
-      query = query.where('topic.slug', topic)
+    if (tag) {
+      query = query
+        .join('note_tag', 'note_tag.note_id', 'note.id')
+        .join('tag', 'tag.id', 'note_tag.tag_id')
+        .where('tag.slug', tag)
     }
     return query
   }
@@ -107,7 +113,7 @@ coursesRouter.get('/', async (req: Request, res: Response) => {
 })
 
 coursesRouter.get('/:slug/related', async (req: Request, res: Response) => {
-  const current = await publicFilter(db('note').select('note.id', 'note.topic_id'))
+  const current = await publicFilter(db('note').select('note.id'))
     .where('note.slug', req.params.slug)
     .first()
   if (!current) {
@@ -116,42 +122,31 @@ coursesRouter.get('/:slug/related', async (req: Request, res: Response) => {
 
   const tagIds = await db('note_tag').select('tag_id').where({ note_id: current.id })
   const ids = tagIds.map((row: { tag_id: number }) => row.tag_id)
-
-  let query = publicFilter(
-    db('note').select('note.slug', 'note.title', 'note.excerpt'),
-  ).whereNot('note.id', current.id)
-
-  if (current.topic_id) {
-    query = query.where('note.topic_id', current.topic_id)
-  } else if (ids.length > 0) {
-    query = query
-      .join('note_tag', 'note_tag.note_id', 'note.id')
-      .whereIn('note_tag.tag_id', ids)
-  } else {
+  if (ids.length === 0) {
     return res.json({ courses: [] })
   }
 
-  const courses = await query.orderBy('note.published_at', 'desc').limit(3)
+  const courses = await publicFilter(
+    db('note').select('note.slug', 'note.title', 'note.excerpt'),
+  )
+    .whereNot('note.id', current.id)
+    .join('note_tag', 'note_tag.note_id', 'note.id')
+    .whereIn('note_tag.tag_id', ids)
+    .orderBy('note.published_at', 'desc')
+    .limit(3)
   return res.json({ courses })
 })
 
 coursesRouter.get('/:slug/neighbors', async (req: Request, res: Response) => {
-  const current = await publicFilter(
-    db('note').select('note.id', 'note.topic_id', 'note.published_at'),
-  )
+  const current = await publicFilter(db('note').select('note.id', 'note.published_at'))
     .where('note.slug', req.params.slug)
     .first()
   if (!current) {
     throw createError('Curso inexistente', 404, 'NOT_FOUND')
   }
 
-  const scope = (query: ReturnType<typeof db>) => {
-    let scoped = publicFilter(query).whereNot('note.id', current.id)
-    if (current.topic_id) {
-      scoped = scoped.where('note.topic_id', current.topic_id)
-    }
-    return scoped
-  }
+  const scope = (query: ReturnType<typeof db>) =>
+    publicFilter(query).whereNot('note.id', current.id)
 
   const prev = await scope(db('note').select('note.slug', 'note.title'))
     .andWhere('note.published_at', '<', current.published_at ?? new Date())
@@ -167,18 +162,18 @@ coursesRouter.get('/:slug/neighbors', async (req: Request, res: Response) => {
 
 coursesRouter.get('/:slug', async (req: Request, res: Response) => {
   const note = await db('note')
-    .join('subject', 'subject.id', 'note.subject_id')
-    .leftJoin('topic', 'topic.id', 'note.topic_id')
     .select(
+      'note.id',
       'note.slug',
       'note.title',
       'note.excerpt',
       'note.content_html',
       'note.status',
       'note.visibility',
+      'note.level',
+      'note.duration',
+      'note.cover_image',
       'note.published_at',
-      'subject.slug as subject',
-      'topic.slug as topic',
     )
     .where('note.slug', req.params.slug)
     .whereNull('note.deleted_at')
@@ -196,21 +191,30 @@ coursesRouter.get('/:slug', async (req: Request, res: Response) => {
         slug: note.slug,
         title: note.title,
         excerpt: note.excerpt,
-        subject: note.subject,
-        topic: note.topic,
         teaser: true,
       },
     })
   }
+  const topics = await db('topic')
+    .select('topic.id', 'topic.title', 'topic.slug', 'topic.excerpt', 'topic.sort_order')
+    .where({ 'topic.note_id': note.id })
+    .orderBy('topic.sort_order', 'asc')
+  const tags = await db('tag')
+    .select('tag.name', 'tag.slug')
+    .join('note_tag', 'note_tag.tag_id', 'tag.id')
+    .where('note_tag.note_id', note.id)
   return res.json({
     course: {
       slug: note.slug,
       title: note.title,
       excerpt: note.excerpt,
       content_html: note.content_html,
-      subject: note.subject,
-      topic: note.topic,
+      level: note.level,
+      duration: note.duration,
+      cover_image: note.cover_image,
       published_at: note.published_at,
+      topics,
+      tags,
     },
   })
 })
@@ -225,11 +229,12 @@ coursesRouter.post(
       throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
     }
     const [id] = await db('note').insert({
-      subject_id: parsed.data.subject_id,
-      topic_id: parsed.data.topic_id ?? null,
       title: parsed.data.title,
       slug: parsed.data.slug,
       excerpt: parsed.data.excerpt ?? null,
+      level: parsed.data.level ?? null,
+      duration: parsed.data.duration ?? null,
+      cover_image: parsed.data.cover_image ?? null,
       content_md: parsed.data.content_md,
       content_html: parsed.data.content_html,
       search_text: parsed.data.search_text,

@@ -28,7 +28,7 @@ export async function seed(knex: Knex): Promise<void> {
     published_at: knex.fn.now(),
   }
 
-  let note = await knex('note').where({ slug: 'limites-laterales' }).first()
+  const note = await knex('note').where({ slug: 'limites-laterales' }).first()
   let noteId: number
   if (!note) {
     const [id] = await knex('note').insert({

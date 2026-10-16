@@ -39,6 +39,28 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction): 
   next()
 }
 
+// Sesión opcional para rutas públicas: si hay cookie válida se adjunta el
+// usuario; si no hay (o es inválida), se sigue como anónimo sin 401.
+// Sirve a la matriz CUSTOM (página pública, temas con candado).
+export async function optionalAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const token = req.cookies?.access_token as string | undefined
+  if (!token) {
+    next()
+    return
+  }
+  try {
+    const payload = await verifyAccessToken(token)
+    req.user = { id: payload.sub, role: payload.role }
+    next()
+  } catch {
+    next()
+  }
+}
+
 const MUTATIONS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 export function requireOrigin(req: Request, _res: Response, next: NextFunction): void {

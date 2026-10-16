@@ -2,9 +2,11 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { db } from '../../db/knex.js'
-import { requireAdmin, requireAuth } from '../../middleware/auth.js'
+import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { assertTopicReadable, courseGate } from '../../shared/access.js'
 import { renderMarkdown } from '../../shared/markdown.js'
+import { getTopicSections } from '../sections/sections.routes.js'
 import { refreshAutoTopicPdf } from './topicPdf.js'
 
 const RESERVED_SLUGS = ['topics', 'related', 'neighbors', 'reorder', 'nuevo']
@@ -58,17 +60,25 @@ async function findPublicCourse(courseSlug: string | string[]) {
     .first()
 }
 
-function assertReadable(note: { status: string; visibility: string } | undefined) {
-  if (!note || note.status !== 'PUBLISHED' || note.visibility === 'PRIVATE') {
+function assertPublished(note: { status: string } | undefined) {
+  if (!note || note.status !== 'PUBLISHED') {
     throw createError('Curso inexistente', 404, 'NOT_FOUND')
   }
 }
 
 export const topicsRouter = Router()
 
-topicsRouter.get('/courses/:slug/topics', async (req: Request, res: Response) => {
+topicsRouter.get('/courses/:slug/topics', optionalAuth, async (req: Request, res: Response) => {
   const course = await findPublicCourse(req.params.slug)
-  assertReadable(course)
+  assertPublished(course)
+  // El temario (títulos) es público para PUBLIC y CUSTOM; PRIVATE se oculta.
+  const gate = await courseGate(
+    course as { id: number; visibility: string },
+    req,
+  )
+  if (gate === 'none') {
+    throw createError('Curso inexistente', 404, 'NOT_FOUND')
+  }
   const topics = await db('topic')
     .select(
       'topic.id',
@@ -83,9 +93,12 @@ topicsRouter.get('/courses/:slug/topics', async (req: Request, res: Response) =>
   return res.json({ topics })
 })
 
-topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response) => {
+topicsRouter.get('/courses/:slug/:topicSlug', optionalAuth, async (req: Request, res: Response) => {
   const course = await findPublicCourse(req.params.slug)
-  assertReadable(course)
+  await assertTopicReadable(
+    course as { id: number; status: string; visibility: string } | undefined,
+    req,
+  )
   const topic = await db('topic')
     .select(
       'topic.id',
@@ -102,17 +115,6 @@ topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response
   if (!topic) {
     throw createError('Tema inexistente', 404, 'NOT_FOUND')
   }
-  if (course.visibility === 'PROTECTED') {
-    return res.json({
-      course: { slug: course.slug, title: course.title },
-      topic: {
-        slug: topic.slug,
-        title: topic.title,
-        excerpt: topic.excerpt,
-        teaser: true,
-      },
-    })
-  }
   const siblings = await db('topic')
     .select('topic.slug', 'topic.title', 'topic.sort_order')
     .where({ 'topic.note_id': course.id })
@@ -120,6 +122,15 @@ topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response
   const position = siblings.findIndex((sibling: { slug: string }) => sibling.slug === topic.slug)
   const prev = position > 0 ? siblings[position - 1] : null
   const next = position < siblings.length - 1 ? siblings[position + 1] : null
+  // Secciones (SEC): si existen mandan sobre el contenido legacy.
+  // TEXT expone solo html; el markdown es fuente de edición del admin.
+  const sections = (await getTopicSections(topic.id as number)).map((section) => {
+    if (section.kind === 'TEXT') {
+      const payload = section.payload as { html?: unknown }
+      return { id: section.id, kind: section.kind, payload: { html: payload.html ?? '' } }
+    }
+    return section
+  })
   return res.json({
     course: { slug: course.slug, title: course.title },
     topic: {
@@ -128,6 +139,7 @@ topicsRouter.get('/courses/:slug/:topicSlug', async (req: Request, res: Response
       excerpt: topic.excerpt,
       content_html: topic.content_html,
       pdf_url: topic.pdf_url,
+      sections,
     },
     prev: prev ? { slug: prev.slug, title: prev.title } : null,
     next: next ? { slug: next.slug, title: next.title } : null,
@@ -162,10 +174,11 @@ topicsRouter.post('/courses/:slug/topics',
         ...(await renderMarkdown(parsed.data.content_md)),
         sort_order: maxOrder + 1,
       })
-      const pdf = await refreshAutoTopicPdf(id, req.user?.id ?? null)
+      // Sin PDF automático (2.12/SEC): el pdf_url solo nace de subida
+      // (sección PDF o legacy manual) o del endpoint explícito regenerate.
       return res.status(201).json({
         topic: { id, slug: parsed.data.slug },
-        pdf: { generated: pdf.generated },
+        pdf: { generated: false },
       })
     } catch (error: unknown) {
       if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
@@ -211,17 +224,7 @@ topicsRouter.patch('/courses/:slug/:topicSlug',
       }
       throw error
     }
-    let pdfGenerated = false
-    if ('content_html' in patch || 'title' in patch) {
-      const row = await db('topic')
-        .select('topic.id')
-        .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
-        .first()
-      if (row) {
-        pdfGenerated = (await refreshAutoTopicPdf(row.id, req.user?.id ?? null)).generated
-      }
-    }
-    return res.json({ ok: true, pdf: { generated: pdfGenerated } })
+    return res.json({ ok: true, pdf: { generated: false } })
   },
 )
 

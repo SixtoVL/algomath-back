@@ -5,8 +5,9 @@ import type { Request, Response } from 'express'
 import multer from 'multer'
 import { z } from 'zod'
 import { env } from '../../config/env.js'
-import { requireAdmin, requireAuth } from '../../middleware/auth.js'
+import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { assertFileReadable, fileGate } from '../../shared/access.js'
 import { db } from '../../db/knex.js'
 import { LocalStorageProvider } from '../../shared/storage.js'
 
@@ -73,12 +74,15 @@ filesRouter.post(
   },
 )
 
-filesRouter.get('/:key', async (req: Request, res: Response) => {
+filesRouter.get('/:key', optionalAuth, async (req: Request, res: Response) => {
   const key = path.basename(String(req.params.key))
   const row = await db('file').select('mime', 'size').where({ storage_key: key }).first()
   if (!row) {
     throw createError('Archivo inexistente', 404, 'NOT_FOUND')
   }
+  // Candado real (§2.6): el archivo hereda el gate del curso/tema que lo
+  // referencia. Sin referencias se sirve como hoy.
+  assertFileReadable(await fileGate(key, req))
   const absolutePath = path.join(env.UPLOAD_DIR, key)
   try {
     await fs.access(absolutePath)

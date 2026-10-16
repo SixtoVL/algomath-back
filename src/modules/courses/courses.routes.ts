@@ -2,10 +2,10 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { db } from '../../db/knex.js'
-import { requireAdmin, requireAuth } from '../../middleware/auth.js'
+import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { courseGate, VISIBILITIES } from '../../shared/access.js'
 import { renderMarkdown } from '../../shared/markdown.js'
-import { refreshAutoTopicPdf } from '../topics/topicPdf.js'
 
 const listQuerySchema = z.object({
   q: z.string().max(200).optional(),
@@ -16,7 +16,6 @@ const listQuerySchema = z.object({
 
 const createSchema = z.object({
   title: z.string().trim().min(1).max(255),
-  slug: z.string().trim().min(1).max(255).regex(/^[a-z0-9-]+$/),
   excerpt: z.string().max(2000).optional(),
   level: z.enum(['Principiante', 'Intermedio', 'Avanzado']).optional(),
   duration: z.string().trim().max(50).optional(),
@@ -24,26 +23,38 @@ const createSchema = z.object({
   content_md: z.string().min(1),
 })
 
-function publicFilter(query: ReturnType<typeof db>) {
+// Embudo (2.13): en listados públicos salen los PUBLISHED + PUBLIC y los
+// PUBLISHED + CUSTOM (estos con marca requiresAccess). PRIVATE nunca lista.
+function funnelFilter(query: ReturnType<typeof db>) {
   return query
-    .where({ 'note.status': 'PUBLISHED', 'note.visibility': 'PUBLIC' })
+    .where({ 'note.status': 'PUBLISHED' })
+    .whereIn('note.visibility', ['PUBLIC', 'CUSTOM'])
     .whereNull('note.deleted_at')
+}
+
+// Slug automático e inmutable: {titulo}-{timestamp base36}. Lo genera el
+// back al crear; el cliente no lo envía y el PATCH lo ignora.
+function slugifyTitle(title: string): string {
+  const base = title
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return base || 'curso'
+}
+
+function makeCourseSlug(title: string): string {
+  return `${slugifyTitle(title)}-${Date.now().toString(36)}`
 }
 
 const updateSchema = z.object({
   title: z.string().trim().min(1).max(255).optional(),
-  slug: z
-    .string()
-    .trim()
-    .min(1)
-    .max(255)
-    .regex(/^[a-z0-9-]+$/)
-    .optional(),
   excerpt: z.string().max(2000).nullable().optional(),
   level: z.enum(['Principiante', 'Intermedio', 'Avanzado']).nullable().optional(),
   duration: z.string().trim().max(50).nullable().optional(),
   cover_image: z.string().trim().max(500).nullable().optional(),
-  visibility: z.enum(['PUBLIC', 'PRIVATE', 'PROTECTED']).optional(),
+  visibility: z.enum(VISIBILITIES).optional(),
   content_md: z.string().min(1).optional(),
   tags: z.array(z.string().trim().min(1).max(80)).optional(),
 })
@@ -147,12 +158,13 @@ coursesRouter.get('/', async (req: Request, res: Response) => {
         'note.level',
         'note.duration',
         'note.cover_image',
+        'note.visibility',
         'note.published_at',
         db.raw(
           '(SELECT COUNT(*) FROM topic WHERE topic.note_id = note.id) AS topics_count',
         ),
       )
-    query = publicFilter(query)
+    query = funnelFilter(query)
     if (ids.length > 0) {
       query = query.whereIn('note.id', ids)
     }
@@ -173,11 +185,19 @@ coursesRouter.get('/', async (req: Request, res: Response) => {
     .limit(limit)
     .offset((page - 1) * limit)
 
-  return res.json({ courses, total, page, limit })
+  return res.json({
+    courses: (courses as { visibility: string }[]).map(({ visibility, ...rest }) => ({
+      ...rest,
+      requiresAccess: visibility !== 'PUBLIC',
+    })),
+    total,
+    page,
+    limit,
+  })
 })
 
 coursesRouter.get('/:slug/related', async (req: Request, res: Response) => {
-  const current = await publicFilter(db('note').select('note.id'))
+  const current = await funnelFilter(db('note').select('note.id'))
     .where('note.slug', req.params.slug)
     .first()
   if (!current) {
@@ -190,19 +210,24 @@ coursesRouter.get('/:slug/related', async (req: Request, res: Response) => {
     return res.json({ courses: [] })
   }
 
-  const courses = await publicFilter(
-    db('note').select('note.slug', 'note.title', 'note.excerpt'),
+  const related = await funnelFilter(
+    db('note').select('note.slug', 'note.title', 'note.excerpt', 'note.visibility'),
   )
     .whereNot('note.id', current.id)
     .join('note_tag', 'note_tag.note_id', 'note.id')
     .whereIn('note_tag.tag_id', ids)
     .orderBy('note.published_at', 'desc')
     .limit(3)
-  return res.json({ courses })
+  return res.json({
+    courses: (related as { visibility: string }[]).map(({ visibility, ...rest }) => ({
+      ...rest,
+      requiresAccess: visibility !== 'PUBLIC',
+    })),
+  })
 })
 
 coursesRouter.get('/:slug/neighbors', async (req: Request, res: Response) => {
-  const current = await publicFilter(db('note').select('note.id', 'note.published_at'))
+  const current = await funnelFilter(db('note').select('note.id', 'note.published_at'))
     .where('note.slug', req.params.slug)
     .first()
   if (!current) {
@@ -210,7 +235,7 @@ coursesRouter.get('/:slug/neighbors', async (req: Request, res: Response) => {
   }
 
   const scope = (query: ReturnType<typeof db>) =>
-    publicFilter(query).whereNot('note.id', current.id)
+    funnelFilter(query).whereNot('note.id', current.id)
 
   const prev = await scope(db('note').select('note.slug', 'note.title'))
     .andWhere('note.published_at', '<', current.published_at ?? new Date())
@@ -224,7 +249,7 @@ coursesRouter.get('/:slug/neighbors', async (req: Request, res: Response) => {
   return res.json({ prev: prev ?? null, next: next ?? null })
 })
 
-coursesRouter.get('/:slug', async (req: Request, res: Response) => {
+coursesRouter.get('/:slug', optionalAuth, async (req: Request, res: Response) => {
   const note = await db('note')
     .select(
       'note.id',
@@ -246,18 +271,9 @@ coursesRouter.get('/:slug', async (req: Request, res: Response) => {
   if (!note || note.status !== 'PUBLISHED') {
     throw createError('Curso inexistente', 404, 'NOT_FOUND')
   }
-  if (note.visibility === 'PRIVATE') {
+  const gate = await courseGate(note, req)
+  if (gate === 'none') {
     throw createError('Curso inexistente', 404, 'NOT_FOUND')
-  }
-  if (note.visibility === 'PROTECTED') {
-    return res.json({
-      course: {
-        slug: note.slug,
-        title: note.title,
-        excerpt: note.excerpt,
-        teaser: true,
-      },
-    })
   }
   const topics = await db('topic')
     .select('topic.id', 'topic.title', 'topic.slug', 'topic.excerpt', 'topic.sort_order')
@@ -267,18 +283,21 @@ coursesRouter.get('/:slug', async (req: Request, res: Response) => {
     .select('tag.name', 'tag.slug')
     .join('note_tag', 'note_tag.tag_id', 'tag.id')
     .where('note_tag.note_id', note.id)
+  const full = gate === 'full'
   return res.json({
     course: {
       slug: note.slug,
       title: note.title,
       excerpt: note.excerpt,
-      content_html: note.content_html,
+      ...(full ? { content_html: note.content_html } : {}),
       level: note.level,
       duration: note.duration,
       cover_image: note.cover_image,
       published_at: note.published_at,
       topics,
       tags,
+      requiresAccess: note.visibility !== 'PUBLIC',
+      access: full,
     },
   })
 })
@@ -292,21 +311,39 @@ coursesRouter.post(
     if (!parsed.success) {
       throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
     }
-    const [id] = await db('note').insert({
-      title: parsed.data.title,
-      slug: parsed.data.slug,
-      excerpt: parsed.data.excerpt ?? null,
-      level: parsed.data.level ?? null,
-      duration: parsed.data.duration ?? null,
-      cover_image: parsed.data.cover_image ?? null,
-      content_md: parsed.data.content_md,
-      // El servidor siempre deriva el HTML: nunca se confía en el del cliente.
-      ...(await renderMarkdown(parsed.data.content_md)),
-      status: 'DRAFT',
-      visibility: 'PRIVATE',
-      created_by: req.user?.id ?? null,
-    })
-    return res.status(201).json({ course: { id, slug: parsed.data.slug } })
+    // El slug lo genera el servidor (inmutable): reintenta con nuevo
+    // timestamp si dos creaciones colisionan en el mismo milisegundo.
+    let slug = makeCourseSlug(parsed.data.title)
+    let id: number | null = null
+    for (let attempt = 0; attempt < 3 && id === null; attempt += 1) {
+      try {
+        const [inserted] = await db('note').insert({
+          title: parsed.data.title,
+          slug,
+          excerpt: parsed.data.excerpt ?? null,
+          level: parsed.data.level ?? null,
+          duration: parsed.data.duration ?? null,
+          cover_image: parsed.data.cover_image ?? null,
+          content_md: parsed.data.content_md,
+          // El servidor siempre deriva el HTML: nunca se confía en el del cliente.
+          ...(await renderMarkdown(parsed.data.content_md)),
+          status: 'DRAFT',
+          visibility: 'PRIVATE',
+          created_by: req.user?.id ?? null,
+        })
+        id = inserted as number
+      } catch (error: unknown) {
+        if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+          slug = makeCourseSlug(parsed.data.title)
+          continue
+        }
+        throw error
+      }
+    }
+    if (id === null) {
+      throw createError('Ese slug ya existe', 409, 'CONFLICT')
+    }
+    return res.status(201).json({ course: { id, slug } })
   },
 )
 
@@ -332,18 +369,12 @@ coursesRouter.patch(
       patch.content_md = content_md
       Object.assign(patch, await renderMarkdown(content_md))
     }
-    try {
-      if (Object.keys(patch).length > 0) {
-        await db('note').where({ id: course.id }).update(patch)
-      }
-      if (tags !== undefined) {
-        await syncTags(course.id as number, tags)
-      }
-    } catch (error: unknown) {
-      if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
-        throw createError('Ese slug ya existe', 409, 'CONFLICT')
-      }
-      throw error
+    // El slug es inmutable y no viaja en el schema: sin colisiones posibles.
+    if (Object.keys(patch).length > 0) {
+      await db('note').where({ id: course.id }).update(patch)
+    }
+    if (tags !== undefined) {
+      await syncTags(course.id as number, tags)
     }
     return res.json({ ok: true })
   },
@@ -373,17 +404,10 @@ coursesRouter.post(
       published_at: full.published_at ?? new Date(),
     })
 
-    const topics = await db('topic').select('topic.id').where({ 'topic.note_id': course.id })
-    let pdfRegenerated = 0
-    for (const topic of topics as { id: number }[]) {
-      try {
-        const result = await refreshAutoTopicPdf(topic.id, req.user?.id ?? null)
-        if (result.generated) pdfRegenerated += 1
-      } catch {
-        continue
-      }
-    }
-    return res.json({ ok: true, pdfRegenerated })
+    // Sin PDF automático (2.12/SEC): el pdf_url de cada tema solo nace de
+    // subida o del endpoint explícito regenerate. Se conserva el campo
+    // por compatibilidad de respuesta.
+    return res.json({ ok: true, pdfRegenerated: 0 })
   },
 )
 
@@ -396,11 +420,105 @@ coursesRouter.post(
     if (!course) {
       throw createError('Curso inexistente', 404, 'NOT_FOUND')
     }
-    if (course.status !== 'PUBLISHED') {
-      throw createError('Solo se puede archivar un curso publicado', 400, 'INVALID_TRANSITION')
+    if (course.status !== 'PUBLISHED' && course.status !== 'DRAFT') {
+      throw createError('Solo se puede inactivar un curso en borrador o activo', 400, 'INVALID_TRANSITION')
     }
     await db('note').where({ id: course.id }).update({ status: 'ARCHIVED' })
     return res.json({ ok: true })
+  },
+)
+
+coursesRouter.post(
+  '/:slug/unpublish',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const course = await findEditableCourse(req.params.slug)
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    if (course.status !== 'PUBLISHED') {
+      throw createError('Solo se puede pasar a borrador un curso activo', 400, 'INVALID_TRANSITION')
+    }
+    await db('note').where({ id: course.id }).update({ status: 'DRAFT' })
+    return res.json({ ok: true })
+  },
+)
+
+const grantSchema = z.object({
+  user_id: z.number().int().positive(),
+})
+
+coursesRouter.get(
+  '/:slug/grants',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const course = await findEditableCourse(req.params.slug)
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const grants = await db('note_access')
+      .select('user.id as user_id', 'user.email', 'user.name')
+      .join('user', 'user.id', 'note_access.user_id')
+      .where({ 'note_access.note_id': course.id })
+      .orderBy('user.email', 'asc')
+    return res.json({ grants })
+  },
+)
+
+coursesRouter.post(
+  '/:slug/grants',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = grantSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const course = await findEditableCourse(req.params.slug)
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const user = await db('user')
+      .select('user.id')
+      .where({ 'user.id': parsed.data.user_id, 'user.status': 'ACTIVE' })
+      .first()
+    if (!user) {
+      throw createError('Usuario inexistente o inactivo', 404, 'NOT_FOUND')
+    }
+    try {
+      await db('note_access').insert({
+        note_id: course.id,
+        user_id: parsed.data.user_id,
+        source: 'grant',
+      })
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+        throw createError('Ese usuario ya tiene acceso', 409, 'CONFLICT')
+      }
+      throw error
+    }
+    return res.status(201).json({ ok: true })
+  },
+)
+
+coursesRouter.delete(
+  '/:slug/grants/:userId',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const course = await findEditableCourse(req.params.slug)
+    if (!course) {
+      throw createError('Curso inexistente', 404, 'NOT_FOUND')
+    }
+    const deleted = await db('note_access')
+      .where({ note_id: course.id, user_id: Number(req.params.userId) })
+      .del()
+    if (deleted === 0) {
+      throw createError('Sin acceso que revocar', 404, 'NOT_FOUND')
+    }
+    return res.status(204).end()
   },
 )
 

@@ -144,25 +144,38 @@ describe('temario público', () => {
     ])
   })
 
-  it('el detalle de un tema devuelve contenido y vecinos', async () => {
+  it('el detalle de un tema devuelve contenido y vecinos (con sesión)', async () => {
+    const cookies = await login(`user-${SUFFIX}@example.com`)
     const res = await request(app)
       .get(`/api/courses/curso-${SUFFIX}/tema-dos-${SUFFIX}`)
+      .set('Cookie', cookies)
       .expect(200)
     expect(res.body.topic.content_html).toContain('Tema dos')
     expect(res.body.prev.slug).toBe(`tema-uno-${SUFFIX}`)
     expect(res.body.next.slug).toBe(`tema-tres-${SUFFIX}`)
   })
 
+  it('tema público sin sesión pide login (401)', async () => {
+    await request(app).get(`/api/courses/curso-${SUFFIX}/tema-dos-${SUFFIX}`).expect(401)
+  })
+
   it('primer y último tema tienen vecinos nulos en el extremo', async () => {
+    const cookies = await login(`user-${SUFFIX}@example.com`)
     const first = await request(app)
       .get(`/api/courses/curso-${SUFFIX}/tema-uno-${SUFFIX}`)
+      .set('Cookie', cookies)
       .expect(200)
     expect(first.body.prev).toBeNull()
     expect(first.body.next.slug).toBe(`tema-dos-${SUFFIX}`)
   })
 
-  it('tema inexistente responde 404', async () => {
-    await request(app).get(`/api/courses/curso-${SUFFIX}/no-existe`).expect(404)
+  it('tema inexistente responde 404 (con sesión; sin sesión 401)', async () => {
+    const cookies = await login(`user-${SUFFIX}@example.com`)
+    await request(app)
+      .get(`/api/courses/curso-${SUFFIX}/no-existe`)
+      .set('Cookie', cookies)
+      .expect(404)
+    await request(app).get(`/api/courses/curso-${SUFFIX}/no-existe`).expect(401)
   })
 
   it('temas de un borrador responden 404', async () => {
@@ -193,6 +206,20 @@ describe('temario admin', () => {
       .expect(403)
 
     await db('topic').where({ slug: `tema-nuevo-${SUFFIX}` }).del()
+  })
+
+  it('crear no genera PDF automático: pdf_url queda NULL', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const res = await request(app)
+      .post(`/api/courses/curso-${SUFFIX}/topics`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', adminCookies)
+      .send({ title: 'Tema sin pdf', slug: `tema-sin-pdf-${SUFFIX}`, content_md: '# Vacío' })
+      .expect(201)
+    expect(res.body.pdf.generated).toBe(false)
+    const row = await db('topic').where({ slug: `tema-sin-pdf-${SUFFIX}` }).first()
+    expect(row.pdf_url).toBeNull()
+    await db('topic').where({ slug: `tema-sin-pdf-${SUFFIX}` }).del()
   })
 
   it('cuerpo inválido responde 400 y slug duplicado 409', async () => {

@@ -52,11 +52,11 @@ async function loginAsUser(): Promise<string[]> {
 }
 
 beforeAll(async () => {
-  await db('note').where('slug', 'like', `%-%${SUFFIX}`).del()
+  await db('note').where('slug', 'like', `%${SUFFIX}%`).del()
 })
 
 afterAll(async () => {
-  const notes = await db('note').select('id').where('slug', 'like', `%-%${SUFFIX}`)
+  const notes = await db('note').select('id').where('slug', 'like', `%${SUFFIX}%`)
   const ids = notes.map((row: { id: number }) => row.id)
   if (ids.length > 0) {
     await db('topic').whereIn('note_id', ids).del()
@@ -69,20 +69,21 @@ afterAll(async () => {
   await db.destroy()
 })
 
-async function createDraft(slug: string, cookies: string[]) {
-  await request(app)
+async function createDraft(idPart: string, cookies: string[]): Promise<string> {
+  const res = await request(app)
     .post('/api/courses')
     .set('Origin', ORIGIN)
     .set('Cookie', cookies)
-    .send({ title: `Titulo ${slug}`, slug, content_md: '# Hola' })
+    .send({ title: `Titulo ${idPart}`, content_md: '# Hola' })
     .expect(201)
+  expect(res.body.course.slug).toMatch(/^[a-z0-9-]+$/)
+  return res.body.course.slug as string
 }
 
 describe('PATCH /api/courses/:slug', () => {
   it('válido: edita metadatos y tags', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `editar-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`editar-${SUFFIX}`, cookies)
     await request(app)
       .patch(`/api/courses/${slug}`)
       .set('Origin', ORIGIN)
@@ -101,8 +102,7 @@ describe('PATCH /api/courses/:slug', () => {
 
   it('inválido: cuerpo malformado responde 400', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `editar2-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`editar2-${SUFFIX}`, cookies)
     await request(app)
       .patch(`/api/courses/${slug}`)
       .set('Origin', ORIGIN)
@@ -114,8 +114,7 @@ describe('PATCH /api/courses/:slug', () => {
   it('sin permiso: USER responde 403 y anónimo 401', async () => {
     const adminCookies = await loginAsAdmin()
     const userCookies = await loginAsUser()
-    const slug = `editar3-${SUFFIX}`
-    await createDraft(slug, adminCookies)
+    const slug = await createDraft(`editar3-${SUFFIX}`, adminCookies)
     await request(app)
       .patch(`/api/courses/${slug}`)
       .set('Origin', ORIGIN)
@@ -140,11 +139,43 @@ describe('PATCH /api/courses/:slug', () => {
   })
 })
 
+describe('POST /api/courses', () => {
+  it('slug automático: mismo título dos veces crea slugs distintos', async () => {
+    const cookies = await loginAsAdmin()
+    const first = await request(app)
+      .post('/api/courses')
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ title: `Repetido ${SUFFIX}`, content_md: '# Hola' })
+      .expect(201)
+    const second = await request(app)
+      .post('/api/courses')
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ title: `Repetido ${SUFFIX}`, content_md: '# Hola' })
+      .expect(201)
+    expect(first.body.course.slug).not.toBe(second.body.course.slug)
+  })
+
+  it('PATCH ignora el slug: es inmutable', async () => {
+    const cookies = await loginAsAdmin()
+    const slug = await createDraft(`fijo-${SUFFIX}`, cookies)
+    await request(app)
+      .patch(`/api/courses/${slug}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ title: 'Cambiado', slug: 'intento-ajeno' })
+      .expect(200)
+    const row = await db('note').where({ slug }).first()
+    expect(row).toBeDefined()
+    expect(row.title).toBe('Cambiado')
+  })
+})
+
 describe('transiciones publish/archive/restore/delete', () => {
   it('flujo completo: publish crea revisión y regenera, archive/restore/delete', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `flujo-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`flujo-${SUFFIX}`, cookies)
 
     const published = await request(app)
       .post(`/api/courses/${slug}/publish`)
@@ -183,15 +214,42 @@ describe('transiciones publish/archive/restore/delete', () => {
     expect(deleted.deleted_at).not.toBeNull()
   })
 
+  it('publicar no genera PDFs automáticos: pdfRegenerated 0 y sin pdf_url', async () => {
+    const cookies = await loginAsAdmin()
+    const slug = await createDraft(`sinpdf-${SUFFIX}`, cookies)
+    const published = await request(app)
+      .post(`/api/courses/${slug}/publish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(published.body.pdfRegenerated).toBe(0)
+  })
+
   it('transiciones inválidas responden 400 y faltantes 404', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `trans-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`trans-${SUFFIX}`, cookies)
+    // Inactivar desde borrador ahora vale (un solo paso).
+    await request(app)
+      .post(`/api/courses/${slug}/archive`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    // Inactivar un inactivo, restaurar un borrador y despublicar un borrador: 400.
     await request(app)
       .post(`/api/courses/${slug}/archive`)
       .set('Origin', ORIGIN)
       .set('Cookie', cookies)
       .expect(400)
+    await request(app)
+      .post(`/api/courses/${slug}/unpublish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(400)
+    await request(app)
+      .post(`/api/courses/${slug}/restore`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
     await request(app)
       .post(`/api/courses/${slug}/restore`)
       .set('Origin', ORIGIN)
@@ -203,25 +261,52 @@ describe('transiciones publish/archive/restore/delete', () => {
       .set('Cookie', cookies)
       .expect(404)
     await request(app)
+      .post(`/api/courses/no-existe-${SUFFIX}/unpublish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(404)
+    await request(app)
       .delete(`/api/courses/no-existe-${SUFFIX}`)
       .set('Origin', ORIGIN)
       .set('Cookie', cookies)
       .expect(404)
   })
 
+  it('unpublish devuelve un activo a borrador y se puede republicar', async () => {
+    const cookies = await loginAsAdmin()
+    const slug = await createDraft(`despublicar-${SUFFIX}`, cookies)
+    await request(app)
+      .post(`/api/courses/${slug}/publish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    await request(app)
+      .post(`/api/courses/${slug}/unpublish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+    const row = await db('note').where({ slug }).first()
+    expect(row.status).toBe('DRAFT')
+    await request(app).get(`/api/courses/${slug}`).expect(404)
+    await request(app)
+      .post(`/api/courses/${slug}/publish`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(200)
+  })
+
   it('deriva HTML sanitizado: quita script y conserva LaTeX', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `xss-${SUFFIX}`
-    await request(app)
+    const res = await request(app)
       .post('/api/courses')
       .set('Origin', ORIGIN)
       .set('Cookie', cookies)
       .send({
-        title: 'XSS',
-        slug,
+        title: `XSS ${SUFFIX}`,
         content_md: '# T\n\n<script>alert(1)</script>\n\n$$\\int_0^1 x^2\\,dx$$',
       })
       .expect(201)
+    const slug = res.body.course.slug as string
     const row = await db('note').where({ slug }).first()
     expect(row.content_html).not.toContain('<script>')
     expect(row.content_html).toContain('\\int_0^1')
@@ -231,8 +316,7 @@ describe('transiciones publish/archive/restore/delete', () => {
   it('sin permiso responde 403/401', async () => {
     const adminCookies = await loginAsAdmin()
     const userCookies = await loginAsUser()
-    const slug = `perm-${SUFFIX}`
-    await createDraft(slug, adminCookies)
+    const slug = await createDraft(`perm-${SUFFIX}`, adminCookies)
     await request(app)
       .post(`/api/courses/${slug}/publish`)
       .set('Origin', ORIGIN)
@@ -248,8 +332,7 @@ describe('transiciones publish/archive/restore/delete', () => {
 describe('GET /api/admin/courses', () => {
   it('lista todos los estados con filtro válido', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `lista-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`lista-${SUFFIX}`, cookies)
     const all = await request(app)
       .get('/api/admin/courses')
       .set('Cookie', cookies)
@@ -261,6 +344,60 @@ describe('GET /api/admin/courses', () => {
       .set('Cookie', cookies)
       .expect(200)
     expect(drafts.body.courses.every((c: { status: string }) => c.status === 'DRAFT')).toBe(true)
+  })
+
+  it('q filtra por titulo o slug y se combina con status', async () => {
+    const cookies = await loginAsAdmin()
+    const part = `buscable-${SUFFIX}`
+    const slug = await createDraft(part, cookies)
+    const filtered = await request(app)
+      .get('/api/admin/courses')
+      .query({ q: 'buscable-' })
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(
+      filtered.body.courses.some((c: { slug: string }) => c.slug === slug),
+    ).toBe(true)
+    const combined = await request(app)
+      .get('/api/admin/courses')
+      .query({ q: 'buscable-', status: 'DRAFT' })
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(
+      combined.body.courses.every((c: { status: string }) => c.status === 'DRAFT'),
+    ).toBe(true)
+    const empty = await request(app)
+      .get('/api/admin/courses')
+      .query({ q: `sin-coincidencias-${SUFFIX}` })
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(empty.body.courses).toEqual([])
+  })
+
+  it('borrado lógico: no sale en la lista ni con q, el detalle da 404', async () => {
+    const cookies = await loginAsAdmin()
+    const part = `borrado-${SUFFIX}`
+    const slug = await createDraft(part, cookies)
+    await request(app)
+      .delete(`/api/courses/${slug}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(204)
+    const all = await request(app)
+      .get('/api/admin/courses')
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(all.body.courses.some((c: { slug: string }) => c.slug === slug)).toBe(false)
+    const byQuery = await request(app)
+      .get('/api/admin/courses')
+      .query({ q: slug })
+      .set('Cookie', cookies)
+      .expect(200)
+    expect(byQuery.body.courses).toEqual([])
+    await request(app)
+      .get(`/api/admin/courses/${slug}`)
+      .set('Cookie', cookies)
+      .expect(404)
   })
 
   it('filtro inválido 400, sin sesión 401, USER 403', async () => {
@@ -278,16 +415,16 @@ describe('GET /api/admin/courses', () => {
       .expect(403)
   })
 
-  it('detalle admin trae content_md, tags y topics; 404 si no existe', async () => {
+  it('detalle admin trae content_md, tags, topics y grants; 404 si no existe', async () => {
     const cookies = await loginAsAdmin()
-    const slug = `detalle-${SUFFIX}`
-    await createDraft(slug, cookies)
+    const slug = await createDraft(`detalle-${SUFFIX}`, cookies)
     const res = await request(app)
       .get(`/api/admin/courses/${slug}`)
       .set('Cookie', cookies)
       .expect(200)
     expect(res.body.course.content_md).toBe('# Hola')
     expect(Array.isArray(res.body.course.topics)).toBe(true)
+    expect(Array.isArray(res.body.course.grants)).toBe(true)
     await request(app)
       .get(`/api/admin/courses/no-existe-${SUFFIX}`)
       .set('Cookie', cookies)

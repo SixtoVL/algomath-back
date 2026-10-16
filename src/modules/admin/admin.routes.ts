@@ -4,9 +4,11 @@ import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { getTopicSections } from '../sections/sections.routes.js'
 
 const listQuerySchema = z.object({
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
+  q: z.string().trim().max(200).optional(),
 })
 
 export const adminRouter = Router()
@@ -18,17 +20,26 @@ adminRouter.get('/courses', async (req: Request, res: Response) => {
   if (!parsed.success) {
     throw createError('Parámetros inválidos', 400, 'VALIDATION_ERROR')
   }
-  let query = db('note').select(
-    'note.id',
-    'note.title',
-    'note.slug',
-    'note.excerpt',
-    'note.status',
-    'note.visibility',
-    'note.updated_at',
-  )
+  let query = db('note')
+    .select(
+      'note.id',
+      'note.title',
+      'note.slug',
+      'note.excerpt',
+      'note.status',
+      'note.visibility',
+      'note.updated_at',
+    )
+    .whereNull('note.deleted_at')
   if (parsed.data.status) {
     query = query.where('note.status', parsed.data.status)
+  }
+  const term = parsed.data.q?.trim()
+  if (term) {
+    const like = `%${term}%`
+    query = query.where((builder) => {
+      builder.whereRaw('note.title LIKE ?', [like]).orWhereRaw('note.slug LIKE ?', [like])
+    })
   }
   const courses = await query.orderBy('note.updated_at', 'desc')
   return res.json({ courses })
@@ -72,7 +83,25 @@ adminRouter.get('/courses/:slug', async (req: Request, res: Response) => {
     )
     .where({ 'topic.note_id': note.id })
     .orderBy('topic.sort_order', 'asc')
-  return res.json({ course: { ...note, tags: tags.map((t: { name: string }) => t.name), topics } })
+  const topicsWithSections = await Promise.all(
+    topics.map(async (topic: { id: number }) => ({
+      ...topic,
+      sections: await getTopicSections(topic.id),
+    })),
+  )
+  const grants = await db('note_access')
+    .select('user.id as user_id', 'user.email', 'user.name')
+    .join('user', 'user.id', 'note_access.user_id')
+    .where({ 'note_access.note_id': note.id })
+    .orderBy('user.email', 'asc')
+  return res.json({
+    course: {
+      ...note,
+      tags: tags.map((t: { name: string }) => t.name),
+      topics: topicsWithSections,
+      grants,
+    },
+  })
 })
 
 adminRouter.get('/tags', async (_req: Request, res: Response) => {

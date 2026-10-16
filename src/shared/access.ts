@@ -1,0 +1,158 @@
+import type { Request } from 'express'
+import { db } from '../db/knex.js'
+import { createError } from '../middleware/errors.js'
+
+// Matriz de visibilidad (2.13): PUBLIC (página y temario abiertos, temas
+// con registro), PRIVATE (invisible salvo admin), CUSTOM (página del curso
+// pública + temas con candado: admin o con pase). PROTECTED/teaser no existe.
+export type CourseVisibility = 'PUBLIC' | 'PRIVATE' | 'CUSTOM'
+
+export const VISIBILITIES: CourseVisibility[] = ['PUBLIC', 'PRIVATE', 'CUSTOM']
+
+export function isAdmin(req: Request): boolean {
+  return req.user?.role === 'ADMIN'
+}
+
+export async function hasGrant(noteId: number, userId: number): Promise<boolean> {
+  const row = await db('note_access')
+    .select('id')
+    .where({ note_id: noteId, user_id: userId })
+    .first()
+  return Boolean(row)
+}
+
+export type CourseGate = 'full' | 'marketing' | 'none'
+
+// Página del curso y temario (títulos): PUBLIC y CUSTOM abiertos.
+// Solo cursos PUBLISHED y no borrados llegan aquí; el llamador lo filtra.
+export async function courseGate(
+  note: { id: number; visibility: string },
+  req: Request,
+): Promise<CourseGate> {
+  if (note.visibility === 'PUBLIC') return 'full'
+  if (!req.user) return note.visibility === 'CUSTOM' ? 'marketing' : 'none'
+  if (isAdmin(req)) return 'full'
+  if (note.visibility === 'CUSTOM') {
+    return (await hasGrant(note.id, req.user.id)) ? 'full' : 'marketing'
+  }
+  return 'none'
+}
+
+export interface GatedNote {
+  id: number
+  status: string
+  visibility: string
+}
+
+// Candado de tema (contenido): PUBLIC exige sesión (cualquiera vale);
+// CUSTOM exige pase (o admin); PRIVATE oculta existencia.
+// Sin sesión → 401 (ir a login); con sesión sin pase → 403; otro → 404.
+export async function assertTopicReadable(
+  note: GatedNote | undefined,
+  req: Request,
+): Promise<void> {
+  if (!note || note.status !== 'PUBLISHED') {
+    throw createError('Curso inexistente', 404, 'NOT_FOUND')
+  }
+  if (note.visibility === 'PUBLIC') {
+    if (!req.user) {
+      throw createError('Inicia sesión para ver este tema', 401, 'UNAUTHENTICATED')
+    }
+    return
+  }
+  if (!req.user) {
+    if (note.visibility === 'CUSTOM') {
+      throw createError('Inicia sesión para ver este tema', 401, 'UNAUTHENTICATED')
+    }
+    throw createError('Curso inexistente', 404, 'NOT_FOUND')
+  }
+  if (isAdmin(req)) return
+  if (note.visibility === 'CUSTOM') {
+    if (await hasGrant(note.id, req.user.id)) return
+    throw createError('Este tema requiere acceso', 403, 'FORBIDDEN')
+  }
+  throw createError('Curso inexistente', 404, 'NOT_FOUND')
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
+}
+
+type FileVerdict =
+  | { kind: 'allow' }
+  | { kind: 'login' }
+  | { kind: 'grant'; noteId: number }
+  | { kind: 'hidden' }
+
+// Candado real de archivos (§2.6): resuelve a qué curso/tema pertenece la
+// clave buscando portadas y payloads de secciones. Gana la referencia más
+// permisiva (una URL ya pública no se puede "despublicar" por otra vía).
+// Sin referencias (huérfano) se sirve como hoy.
+export async function fileGate(storageKey: string, req: Request): Promise<FileVerdict> {
+  const like = `%${escapeLike(storageKey)}%`
+  const covers = await db('note')
+    .select('note.id', 'note.status', 'note.visibility')
+    .whereRaw('note.cover_image LIKE ? ESCAPE ?', [like, '\\'])
+    .whereNull('note.deleted_at')
+  const sections = await db('topic_section')
+    .select('topic_section.topic_id')
+    .whereRaw("topic_section.payload LIKE ? ESCAPE ?", [like, '\\'])
+  let noteIds: number[] = []
+  if (sections.length > 0) {
+    const topicRows = await db('topic')
+      .select('topic.note_id')
+      .whereIn(
+        'topic.id',
+        sections.map((row: { topic_id: number }) => row.topic_id),
+      )
+    noteIds = topicRows.map((row: { note_id: number }) => row.note_id)
+  }
+  const notes = new Map<number, { id: number; status: string; visibility: string }>()
+  for (const row of covers as { id: number; status: string; visibility: string }[]) {
+    notes.set(row.id, row)
+  }
+  if (noteIds.length > 0) {
+    const extra = await db('note')
+      .select('note.id', 'note.status', 'note.visibility')
+      .whereIn('note.id', noteIds)
+      .whereNull('note.deleted_at')
+    for (const row of extra as { id: number; status: string; visibility: string }[]) {
+      notes.set(row.id, row)
+    }
+  }
+  if (notes.size === 0) return { kind: 'allow' }
+  if (req.user && isAdmin(req)) return { kind: 'allow' }
+
+  let gated: FileVerdict | null = null
+  let hidden = false
+  for (const note of notes.values()) {
+    if (note.status === 'PUBLISHED' && note.visibility === 'PUBLIC') {
+      return { kind: 'allow' }
+    }
+    if (note.status === 'PUBLISHED' && note.visibility === 'CUSTOM') {
+      if (req.user && (isAdmin(req) || (await hasGrant(note.id, req.user.id)))) {
+        return { kind: 'allow' }
+      }
+      if (!gated) {
+        gated = req.user ? { kind: 'grant', noteId: note.id } : { kind: 'login' }
+      }
+    } else {
+      hidden = true
+    }
+  }
+  if (hidden) return { kind: 'hidden' }
+  return gated ?? { kind: 'allow' }
+}
+
+export function assertFileReadable(
+  verdict: FileVerdict,
+): void {
+  if (verdict.kind === 'allow') return
+  if (verdict.kind === 'login') {
+    throw createError('Inicia sesión para ver este archivo', 401, 'UNAUTHENTICATED')
+  }
+  if (verdict.kind === 'grant') {
+    throw createError('Este archivo requiere acceso', 403, 'FORBIDDEN')
+  }
+  throw createError('Archivo inexistente', 404, 'NOT_FOUND')
+}

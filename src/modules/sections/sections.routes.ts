@@ -1,0 +1,363 @@
+import { Router } from 'express'
+import type { Request, Response } from 'express'
+import { z } from 'zod'
+import { db } from '../../db/knex.js'
+import { requireAdmin, requireAuth } from '../../middleware/auth.js'
+import { createError } from '../../middleware/errors.js'
+import { renderMarkdown } from '../../shared/markdown.js'
+
+// Secciones ordenadas por tema (SEC). Cada sección es un bloque con su tipo:
+// TEXT (markdown → html derivado), IMAGE / PDF (archivos internos subidos
+// con el flujo existente), VIDEO (URL embebida con allowlist), QUIZ
+// (preguntas con corrección local, sin tabla de resultados).
+// topic.content_html/search_text se mantienen como derivados del conjunto
+// para no tocar el buscador FULLTEXT ni el PDF automático legacy.
+
+const VIDEO_HOSTS = [
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'www.youtube-nocookie.com',
+  'youtube-nocookie.com',
+]
+
+const internalFileUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((url) => url.startsWith('/api/files/'), {
+    message: 'Sube el archivo primero con el flujo del admin',
+  })
+
+const youtubeUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    (url) => {
+      try {
+        const host = new URL(url).hostname.toLowerCase()
+        return VIDEO_HOSTS.includes(host)
+      } catch {
+        return false
+      }
+    },
+    { message: 'Solo se admiten URLs de YouTube' },
+  )
+
+const quizQuestionSchema = z
+  .object({
+    q: z.string().trim().min(1).max(500),
+    options: z.array(z.string().trim().min(1).max(300)).min(2).max(5),
+    answer: z.number().int().min(0),
+    explanation: z.string().trim().max(500).optional(),
+  })
+  .refine((question) => question.answer < question.options.length, {
+    message: 'La respuesta debe apuntar a una opción existente',
+  })
+
+const sectionPayloadSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('TEXT'), markdown: z.string().min(1) }),
+  z.object({
+    kind: z.literal('IMAGE'),
+    url: internalFileUrl,
+    caption: z.string().trim().max(500).optional(),
+  }),
+  z.object({ kind: z.literal('VIDEO'), url: youtubeUrl }),
+  z.object({
+    kind: z.literal('PDF'),
+    url: internalFileUrl,
+    title: z.string().trim().min(1).max(255).optional(),
+  }),
+  z.object({
+    kind: z.literal('QUIZ'),
+    questions: z.array(quizQuestionSchema).min(1).max(10),
+  }),
+])
+
+const sectionPatchSchema = z
+  .object({
+    markdown: z.string().min(1).optional(),
+    url: z.string().trim().min(1).max(500).optional(),
+    caption: z.string().trim().max(500).nullable().optional(),
+    title: z.string().trim().min(1).max(255).nullable().optional(),
+    questions: z.array(quizQuestionSchema).min(1).max(10).optional(),
+  })
+  .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
+    message: 'Nada que actualizar',
+  })
+
+const reorderSchema = z.object({
+  order: z.array(z.number().int().positive()).min(1),
+})
+
+type SectionKind = z.infer<typeof sectionPayloadSchema>['kind']
+
+interface SectionRow {
+  id: number
+  kind: SectionKind
+  payload: unknown
+  sort_order: number
+}
+
+function parsePayload(payload: unknown): Record<string, unknown> {
+  if (typeof payload === 'string') {
+    return JSON.parse(payload) as Record<string, unknown>
+  }
+  return (payload ?? {}) as Record<string, unknown>
+}
+
+async function findTopic(courseSlug: string | string[], topicSlug: string | string[]) {
+  const courseValue = Array.isArray(courseSlug) ? courseSlug[0] : courseSlug
+  const topicValue = Array.isArray(topicSlug) ? topicSlug[0] : topicSlug
+  const course = await db('note').select('note.id').where('note.slug', courseValue).first()
+  if (!course) return null
+  const topic = await db('topic')
+    .select('topic.id')
+    .where({ 'topic.note_id': course.id, 'topic.slug': topicValue })
+    .first()
+  return topic ?? null
+}
+
+async function checkInternalFile(url: string, expected: 'image' | 'pdf'): Promise<void> {
+  const key = decodeURIComponent(url.slice('/api/files/'.length))
+  const file = await db('file').select('file.mime').where({ storage_key: key }).first()
+  if (!file) {
+    throw createError('Archivo inexistente', 404, 'NOT_FOUND')
+  }
+  const mime = String(file.mime)
+  if (expected === 'image' && !mime.startsWith('image/')) {
+    throw createError('Se esperaba una imagen', 415, 'UNSUPPORTED_MEDIA')
+  }
+  if (expected === 'pdf' && mime !== 'application/pdf') {
+    throw createError('Se esperaba un PDF', 415, 'UNSUPPORTED_MEDIA')
+  }
+}
+
+// Re-deriva topic.content_html/search_text desde las secciones TEXT.
+// Los temas sin secciones conservan sus columnas legacy intactas.
+export async function refreshTopicDerived(topicId: number): Promise<void> {
+  const rows = (await db('topic_section')
+    .select('topic_section.id', 'topic_section.kind', 'topic_section.payload')
+    .where({ 'topic_section.topic_id': topicId })
+    .orderBy('topic_section.sort_order', 'asc')) as {
+    id: number
+    kind: SectionKind
+    payload: unknown
+  }[]
+  const htmlParts: string[] = []
+  const searchParts: string[] = []
+  for (const row of rows) {
+    const payload = parsePayload(row.payload)
+    if (row.kind === 'TEXT') {
+      const markdown = String(payload.markdown ?? '')
+      if (!markdown.trim()) continue
+      const derived = await renderMarkdown(markdown)
+      payload.html = derived.content_html
+      await db('topic_section').where({ id: row.id }).update({ payload: JSON.stringify(payload) })
+      htmlParts.push(derived.content_html)
+      searchParts.push(derived.search_text)
+    } else if (row.kind === 'QUIZ') {
+      const questions = Array.isArray(payload.questions)
+        ? (payload.questions as { q?: unknown; options?: unknown }[])
+        : []
+      for (const question of questions) {
+        if (typeof question.q === 'string') searchParts.push(question.q)
+        if (Array.isArray(question.options)) {
+          for (const option of question.options) {
+            if (typeof option === 'string') searchParts.push(option)
+          }
+        }
+      }
+    } else if (row.kind === 'IMAGE' && typeof payload.caption === 'string') {
+      searchParts.push(payload.caption)
+    } else if (row.kind === 'PDF' && typeof payload.title === 'string') {
+      searchParts.push(payload.title)
+    }
+  }
+  await db('topic')
+    .where({ id: topicId })
+    .update({
+      content_html: htmlParts.join('\n'),
+      search_text: searchParts.join('\n').slice(0, 20000),
+    })
+}
+
+export async function getTopicSections(topicId: number): Promise<SectionRow[]> {
+  const rows = await db('topic_section')
+    .select('topic_section.id', 'topic_section.kind', 'topic_section.payload', 'topic_section.sort_order')
+    .where({ 'topic_section.topic_id': topicId })
+    .orderBy('topic_section.sort_order', 'asc')
+  return rows.map((row: { id: number; kind: SectionKind; payload: unknown; sort_order: number }) => ({
+    id: row.id,
+    kind: row.kind,
+    payload: parsePayload(row.payload),
+    sort_order: row.sort_order,
+  }))
+}
+
+export const sectionsRouter = Router()
+
+sectionsRouter.post(
+  '/courses/:slug/:topicSlug/sections',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = sectionPayloadSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const topic = await findTopic(req.params.slug, req.params.topicSlug)
+    if (!topic) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    const { kind, ...payload } = parsed.data
+    if (kind === 'IMAGE' && 'url' in payload) {
+      await checkInternalFile(payload.url as string, 'image')
+    }
+    if (kind === 'PDF' && 'url' in payload) {
+      await checkInternalFile(payload.url as string, 'pdf')
+    }
+    const maxRow = await db('topic_section')
+      .where({ topic_id: topic.id })
+      .max('sort_order as maxOrder')
+      .first()
+    const maxOrder = Number(maxRow?.maxOrder ?? -1)
+    const [id] = await db('topic_section').insert({
+      topic_id: topic.id,
+      kind,
+      payload: JSON.stringify(payload),
+      sort_order: maxOrder + 1,
+    })
+    await refreshTopicDerived(topic.id as number)
+    return res.status(201).json({ section: { id, kind } })
+  },
+)
+
+sectionsRouter.patch(
+  '/courses/:slug/:topicSlug/sections/:id',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = sectionPatchSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const topic = await findTopic(req.params.slug, req.params.topicSlug)
+    if (!topic) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    const row = await db('topic_section')
+      .select('topic_section.id', 'topic_section.kind', 'topic_section.payload')
+      .where({ id: Number(req.params.id), topic_id: topic.id })
+      .first()
+    if (!row) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    const kind = row.kind as SectionKind
+    const allowed: Record<SectionKind, string[]> = {
+      TEXT: ['markdown'],
+      IMAGE: ['url', 'caption'],
+      VIDEO: ['url'],
+      PDF: ['url', 'title'],
+      QUIZ: ['questions'],
+    }
+    const payload = parsePayload(row.payload)
+    for (const [key, value] of Object.entries(parsed.data)) {
+      if (value === undefined || !allowed[kind].includes(key)) continue
+      payload[key] = value
+    }
+    // Revalida la URL según el tipo (dominio YouTube / archivo interno).
+    if (kind === 'VIDEO' && typeof payload.url === 'string') {
+      const check = youtubeUrl.safeParse(payload.url)
+      if (!check.success) {
+        throw createError('Solo se admiten URLs de YouTube', 400, 'VALIDATION_ERROR')
+      }
+    }
+    if (kind === 'IMAGE' && typeof payload.url === 'string') {
+      if (!payload.url.startsWith('/api/files/')) {
+        throw createError('Sube el archivo primero con el flujo del admin', 400, 'VALIDATION_ERROR')
+      }
+      await checkInternalFile(payload.url, 'image')
+    }
+    if (kind === 'PDF' && typeof payload.url === 'string') {
+      if (!payload.url.startsWith('/api/files/')) {
+        throw createError('Sube el archivo primero con el flujo del admin', 400, 'VALIDATION_ERROR')
+      }
+      await checkInternalFile(payload.url, 'pdf')
+    }
+    if (kind === 'TEXT' && typeof payload.markdown !== 'string') {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    if (kind === 'QUIZ') {
+      const check = z.array(quizQuestionSchema).min(1).max(10).safeParse(payload.questions)
+      if (!check.success) {
+        throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+      }
+    }
+    await db('topic_section')
+      .where({ id: row.id })
+      .update({ payload: JSON.stringify(payload) })
+    await refreshTopicDerived(topic.id as number)
+    return res.json({ ok: true })
+  },
+)
+
+sectionsRouter.delete(
+  '/courses/:slug/:topicSlug/sections/:id',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const topic = await findTopic(req.params.slug, req.params.topicSlug)
+    if (!topic) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    const deleted = await db('topic_section')
+      .where({ id: Number(req.params.id), topic_id: topic.id })
+      .del()
+    if (deleted === 0) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    await refreshTopicDerived(topic.id as number)
+    return res.status(204).end()
+  },
+)
+
+sectionsRouter.put(
+  '/courses/:slug/:topicSlug/sections/reorder',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const parsed = reorderSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const topic = await findTopic(req.params.slug, req.params.topicSlug)
+    if (!topic) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
+    const existing = await db('topic_section')
+      .select('topic_section.id')
+      .where({ topic_id: topic.id })
+    const existingIds = new Set(existing.map((row: { id: number }) => row.id))
+    if (
+      parsed.data.order.length !== existingIds.size ||
+      !parsed.data.order.every((id) => existingIds.has(id))
+    ) {
+      throw createError(
+        'El orden debe incluir todas las secciones del tema',
+        400,
+        'VALIDATION_ERROR',
+      )
+    }
+    await db.transaction(async (trx) => {
+      for (const [position, id] of parsed.data.order.entries()) {
+        await trx('topic_section').where({ id }).update({ sort_order: position })
+      }
+    })
+    return res.json({ ok: true })
+  },
+)

@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { env } from '../../config/env.js'
 import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
-import { assertFileReadable, fileGate } from '../../shared/access.js'
+import { assertFileReadable, fileGate, fileReferenceCount } from '../../shared/access.js'
 import { db } from '../../db/knex.js'
 import { LocalStorageProvider } from '../../shared/storage.js'
 
@@ -71,6 +71,68 @@ filesRouter.post(
         size: req.file.size,
       },
     })
+  },
+)
+
+filesRouter.get('/', requireAuth, requireAdmin, async (_req: Request, res: Response) => {
+  const rows = await db('file')
+    .select(
+      'file.id',
+      'file.original_name',
+      'file.storage_key',
+      'file.mime',
+      'file.size',
+      'file.created_at',
+      'user.name as uploaded_by_name',
+    )
+    .leftJoin('user', 'user.id', 'file.uploaded_by')
+    .orderBy('file.created_at', 'desc')
+  const files = await Promise.all(
+    rows.map(async (row: {
+      id: number
+      original_name: string
+      storage_key: string
+      mime: string
+      size: number
+      created_at: Date
+      uploaded_by_name: string | null
+    }) => ({
+      id: row.id,
+      name: row.original_name,
+      url: `/api/files/${encodeURIComponent(row.storage_key)}`,
+      mime: row.mime,
+      size: row.size,
+      created_at: row.created_at,
+      uploaded_by_name: row.uploaded_by_name,
+      in_use: (await fileReferenceCount(row.storage_key)) > 0,
+    })),
+  )
+  return res.json({ files })
+})
+
+filesRouter.delete(
+  '/:id',
+  requireAuth,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const id = Number(req.params.id)
+    if (!Number.isInteger(id) || id <= 0) {
+      throw createError('Identificador inválido', 400, 'VALIDATION_ERROR')
+    }
+    const row = await db('file').where({ id }).first()
+    if (!row) {
+      throw createError('Archivo inexistente', 404, 'NOT_FOUND')
+    }
+    if ((await fileReferenceCount(row.storage_key)) > 0) {
+      throw createError(
+        'El archivo está en uso por un curso o tema. Quítalo de ahí antes de eliminarlo.',
+        409,
+        'FILE_IN_USE',
+      )
+    }
+    await storage.remove(row.storage_key).catch(() => undefined)
+    await db('file').where({ id }).del()
+    return res.json({ ok: true })
   },
 )
 

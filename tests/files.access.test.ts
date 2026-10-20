@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../src/app.js'
 import { env } from '../src/config/env.js'
 import { db } from '../src/db/knex.js'
@@ -167,5 +167,65 @@ describe('candado de archivos', () => {
 
   it('inexistente 404', async () => {
     await request(app).get(`/api/files/test-${SUFFIX}-no-existe.png`).expect(404)
+  })
+})
+
+describe('gestor de archivos (ADM-13)', () => {
+  it('listado: anónimo 401, user 403, admin 200 con in_use correcto', async () => {
+    await request(app).get('/api/files').expect(401)
+    const userCookies = await login(`user-${SUFFIX}@example.com`)
+    await request(app).get('/api/files').set('Cookie', userCookies).expect(403)
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const res = await request(app).get('/api/files').set('Cookie', adminCookies).expect(200)
+    const files = res.body.files as {
+      name: string
+      url: string
+      in_use: boolean
+    }[]
+    const findByUrl = (key: string) =>
+      files.find((f) => f.url === `/api/files/test-${SUFFIX}-${key}`)
+    expect(findByUrl('publica.png')?.in_use).toBeTruthy()
+    expect(findByUrl('custom.png')?.in_use).toBeTruthy()
+    expect(findByUrl('privada.png')?.in_use).toBeTruthy()
+    expect(findByUrl('huerfana.png')?.in_use).toBeFalsy()
+  })
+
+  it('borrar en uso → 409 y el archivo sigue', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const row = await db('file')
+      .where({ storage_key: `test-${SUFFIX}-publica.png` })
+      .first()
+    const res = await request(app)
+      .delete(`/api/files/${row.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', adminCookies)
+      .expect(409)
+    expect(res.body.error.code).toBe('FILE_IN_USE')
+    const still = await db('file').where({ id: row.id }).first()
+    expect(still).toBeTruthy()
+  })
+
+  it('borrar huérfano → 200 y desaparece de disco y de la tabla', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const key = `test-${SUFFIX}-huerfana.png`
+    const row = await db('file').where({ storage_key: key }).first()
+    expect(row).toBeTruthy()
+    await request(app)
+      .delete(`/api/files/${row.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', adminCookies)
+      .expect(200)
+    const gone = await db('file').where({ id: row.id }).first()
+    expect(gone).toBeUndefined()
+    await expect(fs.access(path.join(env.UPLOAD_DIR, key))).rejects.toThrow()
+  })
+
+  it('borrar inexistente → 404', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    await request(app)
+      .delete('/api/files/99999999')
+      .set('Origin', ORIGIN)
+      .set('Cookie', adminCookies)
+      .expect(404)
   })
 })

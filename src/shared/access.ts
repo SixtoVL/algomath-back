@@ -156,3 +156,19 @@ export function assertFileReadable(
   }
   throw createError('Archivo inexistente', 404, 'NOT_FOUND')
 }
+
+// Cuántas referencias activas tiene un archivo (portadas + payloads de
+// secciones). Es la misma búsqueda que fileGate, expuesta para el gestor
+// de archivos: un archivo en uso no se puede eliminar.
+export async function fileReferenceCount(storageKey: string): Promise<number> {
+  const like = `%${escapeLike(storageKey)}%`
+  const covers = await db('note')
+    .count('* as n')
+    .whereRaw('note.cover_image LIKE ? ESCAPE ?', [like, '\\'])
+    .whereNull('note.deleted_at')
+  const sections = await db('topic_section')
+    .count('* as n')
+    .whereRaw("topic_section.payload LIKE ? ESCAPE ?", [like, '\\'])
+  return Number((covers as { n: string | number }[])[0]?.n ?? 0) +
+    Number((sections as { n: string | number }[])[0]?.n ?? 0)
+}

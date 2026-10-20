@@ -109,18 +109,81 @@ adminRouter.get('/tags', async (_req: Request, res: Response) => {
   return res.json({ tags })
 })
 
+const PLAN_PRICES: Record<string, number> = {
+  MONTHLY: 150,
+  SEMESTRAL: 750,
+  ANNUAL: 1250,
+}
+
 adminRouter.get('/counts', async (_req: Request, res: Response) => {
-  const rows = await db('note')
-    .select('note.status')
-    .count('* as total')
-    .whereNull('note.deleted_at')
-    .groupBy('note.status')
-  const usersRow = await db('user').count('* as total').first()
+  const [rows, usersRow, planRows] = await Promise.all([
+    db('note')
+      .select('note.status')
+      .count('* as total')
+      .whereNull('note.deleted_at')
+      .groupBy('note.status'),
+    db('user').count('* as total').first(),
+    db('user')
+      .select('plan')
+      .count('* as total')
+      .where({ status: 'ACTIVE' })
+      .whereNotNull('plan')
+      .groupBy('plan'),
+  ])
+
   const counts: Record<string, number> = { draft: 0, published: 0, archived: 0 }
   for (const row of rows as { status: string; total: number | string }[]) {
     if (row.status === 'DRAFT') counts.draft = Number(row.total)
     if (row.status === 'PUBLISHED') counts.published = Number(row.total)
     if (row.status === 'ARCHIVED') counts.archived = Number(row.total)
   }
-  return res.json({ ...counts, users: Number(usersRow?.total ?? 0) })
+
+  const byPlan: Record<string, { count: number; amount: number }> = {
+    monthly: { count: 0, amount: 0 },
+    semestral: { count: 0, amount: 0 },
+    annual: { count: 0, amount: 0 },
+  }
+  for (const row of planRows as { plan: string; total: number | string }[]) {
+    const key = row.plan.toLowerCase()
+    const count = Number(row.total)
+    byPlan[key] = { count, amount: count * (PLAN_PRICES[row.plan] ?? 0) }
+  }
+  const revenueTotal =
+    byPlan.monthly.amount + byPlan.semestral.amount + byPlan.annual.amount
+
+  const twelveMonthsAgo = new Date()
+  twelveMonthsAgo.setMonth(twelveMonthsAgo.getMonth() - 11)
+  twelveMonthsAgo.setDate(1)
+  twelveMonthsAgo.setHours(0, 0, 0, 0)
+
+  const monthlyUsers = (await db('user')
+    .select('plan', 'created_at')
+    .where({ status: 'ACTIVE' })
+    .whereNotNull('plan')
+    .where('created_at', '>=', twelveMonthsAgo)) as {
+    plan: string
+    created_at: Date | string
+  }[]
+
+  const monthlySeries: { month: string; revenue: number }[] = []
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date()
+    d.setMonth(d.getMonth() - i)
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const revenue = monthlyUsers
+      .filter((u) => {
+        const ud = new Date(u.created_at)
+        return (
+          `${ud.getFullYear()}-${String(ud.getMonth() + 1).padStart(2, '0')}` === key
+        )
+      })
+      .reduce((sum, u) => sum + (PLAN_PRICES[u.plan] ?? 0), 0)
+    monthlySeries.push({ month: key, revenue })
+  }
+
+  return res.json({
+    ...counts,
+    users: Number(usersRow?.total ?? 0),
+    revenue: { total: revenueTotal, byPlan, monthlySeries },
+  })
 })

@@ -34,13 +34,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db('refresh_token').del()
-  await db('invitation').del()
   await db('user').where('email', 'like', '%-test@example.com').del()
   await db.destroy()
 })
 
 describe('auth', () => {
-  it('flujo completo: invitación → registro → login → me → refresh → logout', async () => {
+  it('flujo completo: admin crea usuario → login temp → change-password → login nueva → me → refresh → logout', async () => {
     const admin = request.agent(app)
     await admin
       .post('/api/auth/login')
@@ -48,49 +47,45 @@ describe('auth', () => {
       .send({ email: 'admin-test@example.com', password: 'Admin1234!' })
       .expect(200)
 
-    const invite = await admin
-      .post('/api/invitations')
+    const created = await admin
+      .post('/api/users')
       .set('Origin', ORIGIN)
-      .send({ email: 'nuevo-test@example.com', role: 'USER' })
+      .send({ email: 'nuevo-test@example.com', name: 'Nuevo', role: 'USER', plan: 'MONTHLY' })
       .expect(201)
-    const token = invite.body.registerToken as string
-    expect(typeof token).toBe('string')
-
-    const check = await request(app)
-      .get('/api/auth/invitation')
-      .query({ token })
-      .expect(200)
-    expect(check.body.invitation.email).toBe('nuevo-test@example.com')
+    const tempPassword = created.body.tempPassword as string
+    expect(typeof tempPassword).toBe('string')
+    expect(tempPassword.length).toBe(10)
+    expect(created.body.user.plan).toBe('MONTHLY')
+    expect(Boolean(created.body.user.must_change_password)).toBe(true)
 
     const user = request.agent(app)
-    await user
-      .post('/api/auth/register')
+    const loginTemp = await user
+      .post('/api/auth/login')
       .set('Origin', ORIGIN)
-      .send({ token, name: 'Nuevo', password: 'Secreto123!' })
-      .expect(201)
+      .send({ email: 'nuevo-test@example.com', password: tempPassword })
+      .expect(200)
+    expect(loginTemp.body.user.must_change_password).toBeTruthy()
+
+    await user
+      .post('/api/auth/change-password')
+      .set('Origin', ORIGIN)
+      .send({ newPassword: 'MiClave123!' })
+      .expect(200)
+
+    const loginNew = await user
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'nuevo-test@example.com', password: 'MiClave123!' })
+      .expect(200)
+    expect(loginNew.body.user.must_change_password).toBeFalsy()
 
     const me = await user.get('/api/auth/me').expect(200)
     expect(me.body.user.email).toBe('nuevo-test@example.com')
+    expect(me.body.user.must_change_password).toBeFalsy()
 
     await user.post('/api/auth/refresh').set('Origin', ORIGIN).expect(200)
     await user.post('/api/auth/logout').set('Origin', ORIGIN).expect(200)
     await user.get('/api/auth/me').expect(401)
-  })
-
-  it('registro sin invitación válida responde 403', async () => {
-    await request(app)
-      .post('/api/auth/register')
-      .set('Origin', ORIGIN)
-      .send({ token: 'invalido', name: 'X', password: 'Secreto123!' })
-      .expect(403)
-  })
-
-  it('registro público sin token responde 403', async () => {
-    await request(app)
-      .post('/api/auth/register')
-      .set('Origin', ORIGIN)
-      .send({ name: 'X', password: 'Secreto123!' })
-      .expect(400)
   })
 
   it('login con contraseña incorrecta responde 401 sin distinguir el motivo', async () => {
@@ -103,7 +98,7 @@ describe('auth', () => {
     expect(res.body.error.code).toBe('UNAUTHENTICATED')
   })
 
-  it('USER no puede crear invitaciones (403)', async () => {
+  it('USER no puede crear usuarios (403)', async () => {
     const user = request.agent(app)
     await user
       .post('/api/auth/login')
@@ -111,10 +106,54 @@ describe('auth', () => {
       .send({ email: 'victima-test@example.com', password: 'Correcta123!' })
       .expect(200)
     await user
-      .post('/api/invitations')
+      .post('/api/users')
       .set('Origin', ORIGIN)
-      .send({ email: 'otro-test@example.com', role: 'USER' })
+      .send({ email: 'otro-test@example.com', name: 'Otro', role: 'USER' })
       .expect(403)
+  })
+
+  it('crear usuario con email duplicado responde 409', async () => {
+    const admin = request.agent(app)
+    await admin
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'admin-test@example.com', password: 'Admin1234!' })
+      .expect(200)
+    await admin
+      .post('/api/users')
+      .set('Origin', ORIGIN)
+      .send({ email: 'admin-test@example.com', name: 'Dup', role: 'USER' })
+      .expect(409)
+  })
+
+  it('reset-password genera nueva contraseña temporal y fuerza cambio', async () => {
+    const admin = request.agent(app)
+    await admin
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'admin-test@example.com', password: 'Admin1234!' })
+      .expect(200)
+
+    const created = await admin
+      .post('/api/users')
+      .set('Origin', ORIGIN)
+      .send({ email: 'reset-test@example.com', name: 'Reset', role: 'USER' })
+      .expect(201)
+
+    const reset = await admin
+      .post(`/api/users/${created.body.user.id}/reset-password`)
+      .set('Origin', ORIGIN)
+      .expect(200)
+    expect(typeof reset.body.tempPassword).toBe('string')
+    expect(reset.body.tempPassword.length).toBe(10)
+    expect(reset.body.tempPassword).not.toBe(created.body.tempPassword)
+
+    const login = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'reset-test@example.com', password: reset.body.tempPassword })
+      .expect(200)
+    expect(login.body.user.must_change_password).toBeTruthy()
   })
 
   it('mutación sin Origin válido responde 403', async () => {

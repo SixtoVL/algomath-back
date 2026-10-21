@@ -8,6 +8,14 @@ import { hashPassword } from '../src/shared/passwords.js'
 const ORIGIN = env.CORS_ORIGIN
 const app = createApp()
 
+const OWN_USER_EMAILS = [
+  'admin-test@example.com',
+  'nuevo-test@example.com',
+  'victima-test@example.com',
+  'reset-test@example.com',
+  'voluntaria-test@example.com',
+]
+
 async function createUser(
   email: string,
   password: string,
@@ -29,12 +37,15 @@ async function createUser(
 }
 
 beforeAll(async () => {
+  const ids = db('user').select('id').whereIn('email', OWN_USER_EMAILS)
+  await db('refresh_token').whereIn('user_id', ids).del()
+  await db('user').whereIn('email', OWN_USER_EMAILS).del()
   await createUser('admin-test@example.com', 'Admin1234!', 'ADMIN')
 })
 
 afterAll(async () => {
   await db('refresh_token').del()
-  await db('user').where('email', 'like', '%-test@example.com').del()
+  await db('user').whereIn('email', OWN_USER_EMAILS).del()
   await db.destroy()
 })
 
@@ -86,6 +97,42 @@ describe('auth', () => {
     await user.post('/api/auth/refresh').set('Origin', ORIGIN).expect(200)
     await user.post('/api/auth/logout').set('Origin', ORIGIN).expect(200)
     await user.get('/api/auth/me').expect(401)
+  })
+
+  it('cambio voluntario exige la contraseña actual: sin ella 400, incorrecta 400, correcta 200', async () => {
+    await createUser('voluntaria-test@example.com', 'Original123!', 'USER')
+    const user = request.agent(app)
+    await user
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'voluntaria-test@example.com', password: 'Original123!' })
+      .expect(200)
+
+    const sinActual = await user
+      .post('/api/auth/change-password')
+      .set('Origin', ORIGIN)
+      .send({ newPassword: 'NuevaClave123!' })
+      .expect(400)
+    expect(sinActual.body.error.code).toBe('VALIDATION_ERROR')
+
+    const incorrecta = await user
+      .post('/api/auth/change-password')
+      .set('Origin', ORIGIN)
+      .send({ newPassword: 'NuevaClave123!', currentPassword: 'Trucha999!' })
+      .expect(400)
+    expect(incorrecta.body.error.message).toMatch(/actual no es correcta/)
+
+    await user
+      .post('/api/auth/change-password')
+      .set('Origin', ORIGIN)
+      .send({ newPassword: 'NuevaClave123!', currentPassword: 'Original123!' })
+      .expect(200)
+
+    await request(app)
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'voluntaria-test@example.com', password: 'NuevaClave123!' })
+      .expect(200)
   })
 
   it('login con contraseña incorrecta responde 401 sin distinguir el motivo', async () => {

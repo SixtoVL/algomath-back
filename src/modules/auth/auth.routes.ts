@@ -21,6 +21,7 @@ const loginSchema = z.object({
 
 const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
+  currentPassword: z.string().min(1).optional(),
 })
 
 function refreshExpiry(): Date {
@@ -77,8 +78,12 @@ authRouter.post('/login', authLimiter, async (req: Request, res: Response) => {
       id: user.id,
       email: user.email,
       name: user.name,
+      avatar: user.avatar ?? null,
       role: user.role,
       must_change_password: Boolean(user.must_change_password),
+      plan: user.plan ?? null,
+      status: user.status,
+      created_at: user.created_at,
     },
   })
 })
@@ -138,9 +143,25 @@ authRouter.post('/change-password', requireAuth, async (req: Request, res: Respo
   if (!parsed.success) {
     throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
   }
+  const user = await db('user')
+    .select('id', 'password_hash', 'must_change_password')
+    .where({ id: req.user?.id })
+    .first()
+  if (!user) {
+    throw createError('No autenticado', 401, 'UNAUTHENTICATED')
+  }
+  if (!user.must_change_password) {
+    if (!parsed.data.currentPassword) {
+      throw createError('Ingresa tu contraseña actual', 400, 'VALIDATION_ERROR')
+    }
+    const valid = await verifyPassword(parsed.data.currentPassword, user.password_hash)
+    if (!valid) {
+      throw createError('La contraseña actual no es correcta', 400, 'VALIDATION_ERROR')
+    }
+  }
   const passwordHash = await hashPassword(parsed.data.newPassword)
   await db('user')
-    .where({ id: req.user?.id })
+    .where({ id: user.id })
     .update({ password_hash: passwordHash, must_change_password: false })
   res.json({ ok: true })
 })
@@ -154,6 +175,9 @@ authRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
       'user.name',
       'user.avatar',
       'user.must_change_password',
+      'user.plan',
+      'user.status',
+      'user.created_at',
       'role.name as role',
     )
     .where({ 'user.id': req.user?.id })

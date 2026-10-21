@@ -1,16 +1,28 @@
 import { randomBytes } from 'node:crypto'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
+import multer from 'multer'
 import { z } from 'zod'
+import { env } from '../../config/env.js'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { fileReferenceCount } from '../../shared/access.js'
 import { hashPassword } from '../../shared/passwords.js'
+import { LocalStorageProvider } from '../../shared/storage.js'
 
 const profileSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
-  avatar: z.string().max(255).optional(),
+  avatar: z.string().max(255).nullable().optional(),
 })
+
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+})
+
+const AVATAR_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const storage = new LocalStorageProvider(env.UPLOAD_DIR)
 
 const createUserSchema = z.object({
   email: z.string().email('Email inválido'),
@@ -29,6 +41,29 @@ function generateTempPassword(): string {
   return randomBytes(7).toString('base64url').slice(0, 10)
 }
 
+function avatarStorageKey(avatar: string | null | undefined): string | null {
+  if (!avatar || !avatar.startsWith('/api/files/')) return null
+  return decodeURIComponent(avatar.slice('/api/files/'.length))
+}
+
+async function removeAvatarFile(avatar: string | null | undefined): Promise<void> {
+  const key = avatarStorageKey(avatar)
+  if (!key) return
+  const references = await fileReferenceCount(key).catch(() => 1)
+  if (references === 0) {
+    await storage.remove(key).catch(() => undefined)
+    await db('file').where({ storage_key: key }).del().catch(() => undefined)
+  }
+}
+
+async function selectSelf(id: number | undefined) {
+  return db('user')
+    .join('role', 'role.id', 'user.role_id')
+    .select('user.id', 'user.email', 'user.name', 'user.avatar', 'role.name as role')
+    .where({ 'user.id': id })
+    .first()
+}
+
 export const usersRouter = Router()
 
 usersRouter.patch('/me', requireAuth, async (req: Request, res: Response) => {
@@ -36,14 +71,50 @@ usersRouter.patch('/me', requireAuth, async (req: Request, res: Response) => {
   if (!parsed.success) {
     throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
   }
-  await db('user').where({ id: req.user?.id }).update(parsed.data)
-  const user = await db('user')
-    .join('role', 'role.id', 'user.role_id')
-    .select('user.id', 'user.email', 'user.name', 'user.avatar', 'role.name as role')
-    .where({ 'user.id': req.user?.id })
+  const current = await db('user')
+    .select('avatar')
+    .where({ id: req.user?.id })
     .first()
-  res.json({ user })
+  await db('user').where({ id: req.user?.id }).update(parsed.data)
+  if (parsed.data.avatar !== undefined && parsed.data.avatar !== (current?.avatar ?? null)) {
+    await removeAvatarFile(current?.avatar)
+  }
+  res.json({ user: await selectSelf(req.user?.id) })
 })
+
+usersRouter.post(
+  '/me/avatar',
+  requireAuth,
+  avatarUpload.single('file'),
+  async (req: Request, res: Response) => {
+    if (!req.file) {
+      throw createError('Falta el archivo (campo "file")', 400, 'VALIDATION_ERROR')
+    }
+    if (!AVATAR_MIME.has(req.file.mimetype)) {
+      throw createError(
+        'Tipo de imagen no permitido. Usa PNG, JPEG o WebP.',
+        415,
+        'UNSUPPORTED_MEDIA',
+      )
+    }
+    const current = await db('user')
+      .select('avatar')
+      .where({ id: req.user?.id })
+      .first()
+    const stored = await storage.save(req.file.buffer, req.file.originalname)
+    await db('file').insert({
+      uploaded_by: req.user?.id ?? null,
+      original_name: req.file.originalname,
+      storage_key: stored.storageKey,
+      mime: req.file.mimetype,
+      size: req.file.size,
+    })
+    const url = `/api/files/${encodeURIComponent(stored.storageKey)}`
+    await db('user').where({ id: req.user?.id }).update({ avatar: url })
+    await removeAvatarFile(current?.avatar)
+    res.status(201).json({ user: await selectSelf(req.user?.id), url })
+  },
+)
 
 usersRouter.use(requireAuth, requireAdmin)
 
@@ -130,6 +201,9 @@ usersRouter.patch('/:id', async (req: Request, res: Response) => {
   const targetId = Number(req.params.id)
   if (targetId === req.user?.id && parsed.data.status === 'DISABLED') {
     throw createError('No puedes desactivarte a ti mismo', 400, 'VALIDATION_ERROR')
+  }
+  if (targetId === req.user?.id && parsed.data.role !== undefined) {
+    throw createError('No puedes cambiar tu propio rol', 400, 'VALIDATION_ERROR')
   }
 
   const patch: { status?: string; role_id?: number; plan?: string | null } = {}

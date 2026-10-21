@@ -124,12 +124,19 @@ topicsRouter.get('/courses/:slug/:topicSlug', optionalAuth, async (req: Request,
   const next = position < siblings.length - 1 ? siblings[position + 1] : null
   // Secciones (SEC): si existen mandan sobre el contenido legacy.
   // TEXT expone solo html; el markdown es fuente de edición del admin.
+  // El título (payload.title) viaja como campo superior de cada sección.
   const sections = (await getTopicSections(topic.id as number)).map((section) => {
+    const payload = section.payload as Record<string, unknown>
+    const title = typeof payload.title === 'string' ? payload.title.trim() : ''
     if (section.kind === 'TEXT') {
-      const payload = section.payload as { html?: unknown }
-      return { id: section.id, kind: section.kind, payload: { html: payload.html ?? '' } }
+      return {
+        id: section.id,
+        kind: section.kind,
+        title: title || null,
+        payload: { html: payload.html ?? '' },
+      }
     }
-    return section
+    return { ...section, title: title || null }
   })
   return res.json({
     course: { slug: course.slug, title: course.title },

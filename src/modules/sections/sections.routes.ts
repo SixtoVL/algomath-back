@@ -59,22 +59,28 @@ const quizQuestionSchema = z
     message: 'La respuesta debe apuntar a una opción existente',
   })
 
+// Título opcional de sección: aparece en el índice del tema y, para PDF,
+// además nombra el visor. Vive en payload como el resto de campos.
+const sectionTitle = z.string().trim().min(1).max(120).optional()
+
 const sectionPayloadSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('TEXT'), markdown: z.string().min(1) }),
+  z.object({ kind: z.literal('TEXT'), markdown: z.string().min(1), title: sectionTitle }),
   z.object({
     kind: z.literal('IMAGE'),
     url: internalFileUrl,
     caption: z.string().trim().max(500).optional(),
+    title: sectionTitle,
   }),
-  z.object({ kind: z.literal('VIDEO'), url: youtubeUrl }),
+  z.object({ kind: z.literal('VIDEO'), url: youtubeUrl, title: sectionTitle }),
   z.object({
     kind: z.literal('PDF'),
     url: internalFileUrl,
-    title: z.string().trim().min(1).max(255).optional(),
+    title: sectionTitle,
   }),
   z.object({
     kind: z.literal('QUIZ'),
     questions: z.array(quizQuestionSchema).min(1).max(10),
+    title: sectionTitle,
   }),
 ])
 
@@ -83,7 +89,7 @@ const sectionPatchSchema = z
     markdown: z.string().min(1).optional(),
     url: z.string().trim().min(1).max(500).optional(),
     caption: z.string().trim().max(500).nullable().optional(),
-    title: z.string().trim().min(1).max(255).nullable().optional(),
+    title: z.string().trim().min(1).max(120).nullable().optional(),
     questions: z.array(quizQuestionSchema).min(1).max(10).optional(),
   })
   .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
@@ -152,6 +158,9 @@ export async function refreshTopicDerived(topicId: number): Promise<void> {
   const searchParts: string[] = []
   for (const row of rows) {
     const payload = parsePayload(row.payload)
+    if (typeof payload.title === 'string' && payload.title.trim()) {
+      searchParts.push(payload.title.trim())
+    }
     if (row.kind === 'TEXT') {
       const markdown = String(payload.markdown ?? '')
       if (!markdown.trim()) continue
@@ -174,8 +183,6 @@ export async function refreshTopicDerived(topicId: number): Promise<void> {
       }
     } else if (row.kind === 'IMAGE' && typeof payload.caption === 'string') {
       searchParts.push(payload.caption)
-    } else if (row.kind === 'PDF' && typeof payload.title === 'string') {
-      searchParts.push(payload.title)
     }
   }
   await db('topic')
@@ -259,11 +266,11 @@ sectionsRouter.patch(
     }
     const kind = row.kind as SectionKind
     const allowed: Record<SectionKind, string[]> = {
-      TEXT: ['markdown'],
-      IMAGE: ['url', 'caption'],
-      VIDEO: ['url'],
+      TEXT: ['markdown', 'title'],
+      IMAGE: ['url', 'caption', 'title'],
+      VIDEO: ['url', 'title'],
       PDF: ['url', 'title'],
-      QUIZ: ['questions'],
+      QUIZ: ['questions', 'title'],
     }
     const payload = parsePayload(row.payload)
     for (const [key, value] of Object.entries(parsed.data)) {

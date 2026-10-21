@@ -171,6 +171,45 @@ describe('secciones admin', () => {
     await db('topic_section').whereIn('id', [video.id, image.id, quiz.id]).del()
   })
 
+  it('título opcional: se crea, entra en search, se edita y se limpia con null', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    const section = await createSection(cookies, {
+      kind: 'TEXT',
+      markdown: '# Con título',
+      title: 'Definición de límite',
+    })
+    const created = await db('topic_section').where({ id: section.id }).first()
+    const createdPayload =
+      typeof created.payload === 'string' ? JSON.parse(created.payload) : created.payload
+    expect(createdPayload.title).toBe('Definición de límite')
+    const topic = await db('topic').where({ slug: TOPIC }).first()
+    expect(topic.search_text).toContain('Definición de límite')
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ title: 'Otro título' })
+      .expect(200)
+    const edited = await db('topic_section').where({ id: section.id }).first()
+    const editedPayload =
+      typeof edited.payload === 'string' ? JSON.parse(edited.payload) : edited.payload
+    expect(editedPayload.title).toBe('Otro título')
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ title: null })
+      .expect(200)
+    const cleared = await db('topic_section').where({ id: section.id }).first()
+    const clearedPayload =
+      typeof cleared.payload === 'string' ? JSON.parse(cleared.payload) : cleared.payload
+    expect(clearedPayload.title).toBe(null)
+
+    await db('topic_section').where({ id: section.id }).del()
+  })
+
   it('PATCH edita y DELETE borra; inexistentes dan 404', async () => {
     const cookies = await login(`admin-${SUFFIX}@example.com`)
     const section = await createSection(cookies, { kind: 'TEXT', markdown: '# V1' })
@@ -234,7 +273,11 @@ describe('secciones públicas', () => {
   it('el detalle incluye sections en orden; TEXT expone html sin markdown', async () => {
     const adminCookies = await login(`admin-${SUFFIX}@example.com`)
     const userCookies = await login(`user-${SUFFIX}@example.com`)
-    const text = await createSection(adminCookies, { kind: 'TEXT', markdown: '# Público' })
+    const text = await createSection(adminCookies, {
+      kind: 'TEXT',
+      markdown: '# Público',
+      title: 'Bienvenida',
+    })
     const video = await createSection(adminCookies, {
       kind: 'VIDEO',
       url: 'https://youtu.be/dQw4w9WgXcQ',
@@ -246,12 +289,16 @@ describe('secciones públicas', () => {
     const sections = res.body.topic.sections as {
       id: number
       kind: string
+      title: string | null
       payload: Record<string, unknown>
     }[]
     expect(sections.map((s) => s.id)).toEqual([text.id, video.id])
     const textSection = sections.find((s) => s.kind === 'TEXT')
     expect(textSection?.payload.html).toContain('Público')
     expect(textSection?.payload.markdown).toBeUndefined()
+    expect(textSection?.title).toBe('Bienvenida')
+    const videoSection = sections.find((s) => s.kind === 'VIDEO')
+    expect(videoSection?.title).toBe(null)
     await db('topic_section').whereIn('id', [text.id, video.id]).del()
   })
 })

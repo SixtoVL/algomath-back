@@ -7,8 +7,8 @@ const ORIGIN = env.CORS_ORIGIN
 const app = createApp()
 
 describe('límites de petición', () => {
-  it('cuerpo mayor a 10 MB responde 413 con mensaje claro', async () => {
-    const big = 'x'.repeat(11 * 1024 * 1024)
+  it('cuerpo mayor a 30 MB responde 413 con mensaje claro', async () => {
+    const big = 'x'.repeat(31 * 1024 * 1024)
     const res = await request(app)
       .post('/api/courses')
       .set('Origin', ORIGIN)

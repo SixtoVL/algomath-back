@@ -12,6 +12,7 @@ import { authRouter } from './modules/auth/auth.routes.js'
 import { coursesRouter } from './modules/courses/courses.routes.js'
 import { filesRouter } from './modules/files/files.routes.js'
 import { healthRouter } from './modules/health/health.routes.js'
+import { notebooksRouter } from './modules/notebooks/notebooks.routes.js'
 import { progressRouter } from './modules/progress/progress.routes.js'
 import { sectionsRouter } from './modules/sections/sections.routes.js'
 import { tagsRouter } from './modules/tags/tags.routes.js'
@@ -24,7 +25,7 @@ export function createApp(): Express {
   app.disable('x-powered-by')
   app.use(helmet())
   app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }))
-  app.use(express.json({ limit: '10mb' }))
+  app.use(express.json({ limit: '30mb' }))
   app.use(cookieParser())
   app.use(requestId)
   app.use(globalLimiter)
@@ -38,6 +39,7 @@ export function createApp(): Express {
   app.use('/api/tags', tagsRouter)
   app.use('/api/files', filesRouter)
   app.use('/api/progress', progressRouter)
+  app.use('/api/notebooks', notebooksRouter)
   app.use('/api', topicsRouter)
   app.use('/api', sectionsRouter)
 

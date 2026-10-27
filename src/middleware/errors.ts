@@ -42,7 +42,7 @@ export function errorHandler(
     res.status(413).json({
       error: {
         code: 'PAYLOAD_TOO_LARGE',
-        message: 'El contenido es demasiado largo (máximo 10 MB por petición).',
+        message: 'El contenido es demasiado largo (máximo 30 MB por petición).',
       },
     })
     return

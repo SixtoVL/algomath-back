@@ -9,7 +9,8 @@ import { renderMarkdown } from '../../shared/markdown.js'
 // Secciones ordenadas por tema (SEC). Cada sección es un bloque con su tipo:
 // TEXT (markdown → html derivado), IMAGE / PDF (archivos internos subidos
 // con el flujo existente), VIDEO (URL embebida con allowlist), QUIZ
-// (preguntas con corrección local, sin tabla de resultados).
+// (preguntas con corrección local, sin tabla de resultados) y CAROUSEL
+// (galería deslizable de 1–20 imágenes internas con caption opcional).
 // topic.content_html/search_text se mantienen como derivados del conjunto
 // para no tocar el buscador FULLTEXT ni el PDF automático legacy.
 
@@ -63,6 +64,13 @@ const quizQuestionSchema = z
 // además nombra el visor. Vive en payload como el resto de campos.
 const sectionTitle = z.string().trim().min(1).max(120).optional()
 
+const carouselSlideSchema = z.object({
+  url: internalFileUrl,
+  caption: z.string().trim().max(500).optional(),
+})
+
+const carouselImagesSchema = z.array(carouselSlideSchema).min(1).max(20)
+
 const sectionPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('TEXT'), markdown: z.string().min(1), title: sectionTitle }),
   z.object({
@@ -82,6 +90,11 @@ const sectionPayloadSchema = z.discriminatedUnion('kind', [
     questions: z.array(quizQuestionSchema).min(1).max(10),
     title: sectionTitle,
   }),
+  z.object({
+    kind: z.literal('CAROUSEL'),
+    images: carouselImagesSchema,
+    title: sectionTitle,
+  }),
 ])
 
 const sectionPatchSchema = z
@@ -91,6 +104,7 @@ const sectionPatchSchema = z
     caption: z.string().trim().max(500).nullable().optional(),
     title: z.string().trim().min(1).max(120).nullable().optional(),
     questions: z.array(quizQuestionSchema).min(1).max(10).optional(),
+    images: carouselImagesSchema.optional(),
   })
   .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
     message: 'Nada que actualizar',
@@ -183,6 +197,11 @@ export async function refreshTopicDerived(topicId: number): Promise<void> {
       }
     } else if (row.kind === 'IMAGE' && typeof payload.caption === 'string') {
       searchParts.push(payload.caption)
+    } else if (row.kind === 'CAROUSEL' && Array.isArray(payload.images)) {
+      const slides = payload.images as { caption?: unknown }[]
+      for (const slide of slides) {
+        if (typeof slide.caption === 'string') searchParts.push(slide.caption)
+      }
     }
   }
   await db('topic')
@@ -228,6 +247,12 @@ sectionsRouter.post(
     if (kind === 'PDF' && 'url' in payload) {
       await checkInternalFile(payload.url as string, 'pdf')
     }
+    if (kind === 'CAROUSEL' && 'images' in payload) {
+      const slides = payload.images as { url: string }[]
+      for (const slide of slides) {
+        await checkInternalFile(slide.url, 'image')
+      }
+    }
     const maxRow = await db('topic_section')
       .where({ topic_id: topic.id })
       .max('sort_order as maxOrder')
@@ -271,6 +296,7 @@ sectionsRouter.patch(
       VIDEO: ['url', 'title'],
       PDF: ['url', 'title'],
       QUIZ: ['questions', 'title'],
+      CAROUSEL: ['images', 'title'],
     }
     const payload = parsePayload(row.payload)
     for (const [key, value] of Object.entries(parsed.data)) {
@@ -295,6 +321,15 @@ sectionsRouter.patch(
         throw createError('Sube el archivo primero con el flujo del admin', 400, 'VALIDATION_ERROR')
       }
       await checkInternalFile(payload.url, 'pdf')
+    }
+    if (kind === 'CAROUSEL' && payload.images !== undefined) {
+      const check = carouselImagesSchema.safeParse(payload.images)
+      if (!check.success) {
+        throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+      }
+      for (const slide of check.data) {
+        await checkInternalFile(slide.url, 'image')
+      }
     }
     if (kind === 'TEXT' && typeof payload.markdown !== 'string') {
       throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')

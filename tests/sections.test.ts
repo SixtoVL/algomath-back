@@ -267,6 +267,78 @@ describe('secciones admin', () => {
       .expect(400)
     await db('topic_section').whereIn('id', [first.id, second.id]).del()
   })
+
+  it('CAROUSEL: crea con 20 imágenes como máximo, valida y hace PATCH de images', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    const admin = await db('user').where({ email: `admin-${SUFFIX}@example.com` }).first()
+    await db('file').insert({
+      uploaded_by: admin.id,
+      original_name: 'imagen2.png',
+      storage_key: `test-${SUFFIX}/imagen2.png`,
+      mime: 'image/png',
+      size: 10,
+    })
+    const slide1 = { url: `/api/files/test-${SUFFIX}/imagen.png`, caption: 'Primera lámina' }
+    const slide2 = { url: `/api/files/test-${SUFFIX}/imagen2.png`, caption: 'Segunda lámina' }
+    const section = await createSection(cookies, {
+      kind: 'CAROUSEL',
+      images: [slide1, slide2],
+      title: 'Galería del tema',
+    })
+    expect(section.kind).toBe('CAROUSEL')
+    const created = await db('topic_section').where({ id: section.id }).first()
+    const createdPayload =
+      typeof created.payload === 'string' ? JSON.parse(created.payload) : created.payload
+    expect(createdPayload.images).toHaveLength(2)
+    expect(createdPayload.images[0].url).toBe(slide1.url)
+    expect(createdPayload.title).toBe('Galería del tema')
+    const topic = await db('topic').where({ slug: TOPIC }).first()
+    expect(topic.search_text).toContain('Primera lámina')
+    expect(topic.search_text).toContain('Galería del tema')
+
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'CAROUSEL', images: [] })
+      .expect(400)
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'CAROUSEL', images: [{ url: 'https://externo.test/a.png' }] })
+      .expect(400)
+    const twentyOne = Array.from({ length: 21 }, () => ({ url: slide1.url }))
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'CAROUSEL', images: twentyOne })
+      .expect(400)
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ images: [slide2], title: null })
+      .expect(200)
+    const edited = await db('topic_section').where({ id: section.id }).first()
+    const editedPayload =
+      typeof edited.payload === 'string' ? JSON.parse(edited.payload) : edited.payload
+    expect(editedPayload.images).toHaveLength(1)
+    expect(editedPayload.images[0].url).toBe(slide2.url)
+    expect(editedPayload.title).toBe(null)
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ images: [] })
+      .expect(400)
+
+    await db('topic_section').where({ id: section.id }).del()
+    await db('file').where({ storage_key: `test-${SUFFIX}/imagen2.png` }).del()
+  })
 })
 
 describe('secciones públicas', () => {
@@ -300,5 +372,33 @@ describe('secciones públicas', () => {
     const videoSection = sections.find((s) => s.kind === 'VIDEO')
     expect(videoSection?.title).toBe(null)
     await db('topic_section').whereIn('id', [text.id, video.id]).del()
+  })
+
+  it('CAROUSEL expone payload.images completo en el detalle público', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const userCookies = await login(`user-${SUFFIX}@example.com`)
+    const section = await createSection(adminCookies, {
+      kind: 'CAROUSEL',
+      images: [
+        { url: `/api/files/test-${SUFFIX}/imagen.png`, caption: 'Lámina A' },
+        { url: `/api/files/test-${SUFFIX}/imagen.png`, caption: 'Lámina B' },
+      ],
+      title: 'Recorrido',
+    })
+    const res = await request(app)
+      .get(`/api/courses/${COURSE}/${TOPIC}`)
+      .set('Cookie', userCookies)
+      .expect(200)
+    const carousel = (res.body.topic.sections as {
+      id: number
+      kind: string
+      title: string | null
+      payload: { images?: { url: string; caption?: string }[] }
+    }[]).find((s) => s.id === section.id)
+    expect(carousel?.kind).toBe('CAROUSEL')
+    expect(carousel?.title).toBe('Recorrido')
+    expect(carousel?.payload.images).toHaveLength(2)
+    expect(carousel?.payload.images?.[0].caption).toBe('Lámina A')
+    await db('topic_section').where({ id: section.id }).del()
   })
 })

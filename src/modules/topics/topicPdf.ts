@@ -3,6 +3,7 @@ import { db } from '../../db/knex.js'
 import { renderTopicPdf } from '../../shared/pdf.js'
 import type { PdfInput } from '../../shared/pdf.js'
 import { LocalStorageProvider } from '../../shared/storage.js'
+import { markTopicPdfOverlaysOutdated } from '../overlays/pdfOverlays.js'
 
 const storage = new LocalStorageProvider(env.UPLOAD_DIR)
 
@@ -64,6 +65,7 @@ export async function refreshAutoTopicPdf(
 
   const previousUrl: string | null = topic.pdf_url ?? null
   await db('topic').where({ id: topicId }).update({ pdf_url: url })
+  await markTopicPdfOverlaysOutdated(topicId)
 
   if (previousUrl && previousUrl.startsWith('/api/files/')) {
     const previousKey = decodeURIComponent(previousUrl.slice('/api/files/'.length))

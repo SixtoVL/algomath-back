@@ -6,6 +6,7 @@ import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.j
 import { createError } from '../../middleware/errors.js'
 import { assertTopicReadable, courseGate } from '../../shared/access.js'
 import { renderMarkdown } from '../../shared/markdown.js'
+import { markTopicPdfOverlaysOutdated } from '../overlays/pdfOverlays.js'
 import { getTopicSections } from '../sections/sections.routes.js'
 import { refreshAutoTopicPdf } from './topicPdf.js'
 
@@ -218,18 +219,25 @@ topicsRouter.patch('/courses/:slug/:topicSlug',
     if (Object.keys(patch).length === 0) {
       throw createError('Nada que actualizar', 400, 'VALIDATION_ERROR')
     }
+    const existing = await db('topic')
+      .select('topic.id')
+      .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+      .first()
+    if (!existing) {
+      throw createError('Tema inexistente', 404, 'NOT_FOUND')
+    }
     try {
-      const updated = await db('topic')
-        .where({ 'topic.note_id': course.id, 'topic.slug': req.params.topicSlug })
+      await db('topic')
+        .where({ id: existing.id })
         .update(patch)
-      if (updated === 0) {
-        throw createError('Tema inexistente', 404, 'NOT_FOUND')
-      }
     } catch (error: unknown) {
       if (error instanceof Error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
         throw createError('Ese slug ya existe en este curso', 409, 'CONFLICT')
       }
       throw error
+    }
+    if (patch.pdf_url !== undefined) {
+      await markTopicPdfOverlaysOutdated(existing.id as number)
     }
     return res.json({ ok: true, pdf: { generated: false } })
   },

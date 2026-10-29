@@ -1,5 +1,5 @@
 import type { Request } from 'express'
-import { db } from '../db/knex.js'
+import { db } from '../db/knex.js'  
 import { createError } from '../middleware/errors.js'
 
 // Matriz de visibilidad (2.13): PUBLIC (página y temario abiertos, temas

@@ -13,6 +13,7 @@ import { coursesRouter } from './modules/courses/courses.routes.js'
 import { filesRouter } from './modules/files/files.routes.js'
 import { healthRouter } from './modules/health/health.routes.js'
 import { notebooksRouter } from './modules/notebooks/notebooks.routes.js'
+import { overlaysRouter } from './modules/overlays/overlays.routes.js'
 import { progressRouter } from './modules/progress/progress.routes.js'
 import { sectionsRouter } from './modules/sections/sections.routes.js'
 import { tagsRouter } from './modules/tags/tags.routes.js'
@@ -42,6 +43,7 @@ export function createApp(): Express {
   app.use('/api/notebooks', notebooksRouter)
   app.use('/api', topicsRouter)
   app.use('/api', sectionsRouter)
+  app.use('/api', overlaysRouter)
 
   app.use(notFoundHandler)
   app.use(errorHandler)

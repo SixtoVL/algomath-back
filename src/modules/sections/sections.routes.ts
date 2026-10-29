@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { markTopicPdfOverlaysOutdated } from '../overlays/pdfOverlays.js'
 import { renderMarkdown } from '../../shared/markdown.js'
 
 // Secciones ordenadas por tema (SEC). Cada sección es un bloque con su tipo:
@@ -343,6 +344,9 @@ sectionsRouter.patch(
     await db('topic_section')
       .where({ id: row.id })
       .update({ payload: JSON.stringify(payload) })
+    if (kind === 'PDF') {
+      await markTopicPdfOverlaysOutdated(topic.id as number)
+    }
     await refreshTopicDerived(topic.id as number)
     return res.json({ ok: true })
   },
@@ -357,11 +361,21 @@ sectionsRouter.delete(
     if (!topic) {
       throw createError('Tema inexistente', 404, 'NOT_FOUND')
     }
+    const existing = await db('topic_section')
+      .select('topic_section.kind')
+      .where({ id: Number(req.params.id), topic_id: topic.id })
+      .first()
+    if (!existing) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
     const deleted = await db('topic_section')
       .where({ id: Number(req.params.id), topic_id: topic.id })
       .del()
     if (deleted === 0) {
       throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    if (existing.kind === 'PDF') {
+      await markTopicPdfOverlaysOutdated(topic.id as number)
     }
     await refreshTopicDerived(topic.id as number)
     return res.status(204).end()

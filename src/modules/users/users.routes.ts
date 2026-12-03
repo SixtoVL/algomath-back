@@ -29,12 +29,14 @@ const createUserSchema = z.object({
   name: z.string().trim().min(1).max(120),
   role: z.enum(['ADMIN', 'USER']),
   plan: z.enum(['MONTHLY', 'SEMESTRAL', 'ANNUAL']).nullable().optional(),
+  notebooks_enabled: z.boolean().optional(),
 })
 
 const adminUpdateSchema = z.object({
   status: z.enum(['ACTIVE', 'DISABLED']).optional(),
   role: z.enum(['ADMIN', 'USER']).optional(),
   plan: z.enum(['MONTHLY', 'SEMESTRAL', 'ANNUAL']).nullable().optional(),
+  notebooks_enabled: z.boolean().optional(),
 })
 
 function generateTempPassword(): string {
@@ -128,11 +130,17 @@ usersRouter.get('/', async (_req: Request, res: Response) => {
       'role.name as role',
       'user.status',
       'user.plan',
+      'user.notebooks_enabled',
       'user.must_change_password',
       'user.created_at',
     )
     .orderBy('user.created_at', 'desc')
-  res.json({ users: rows })
+  res.json({
+    users: rows.map((row) => ({
+      ...row,
+      notebooks_enabled: Boolean(row.notebooks_enabled),
+    })),
+  })
 })
 
 usersRouter.post('/', async (req: Request, res: Response) => {
@@ -157,6 +165,7 @@ usersRouter.post('/', async (req: Request, res: Response) => {
     name: parsed.data.name,
     role_id: role.id,
     plan: parsed.data.plan ?? null,
+    notebooks_enabled: parsed.data.notebooks_enabled ?? true,
     status: 'ACTIVE',
     must_change_password: true,
   })
@@ -169,11 +178,15 @@ usersRouter.post('/', async (req: Request, res: Response) => {
       'role.name as role',
       'user.status',
       'user.plan',
+      'user.notebooks_enabled',
       'user.must_change_password',
     )
     .where({ 'user.id': userId })
     .first()
-  res.status(201).json({ user, tempPassword })
+  res.status(201).json({
+    user: user ? { ...user, notebooks_enabled: Boolean(user.notebooks_enabled) } : user,
+    tempPassword,
+  })
 })
 
 usersRouter.post('/:id/reset-password', async (req: Request, res: Response) => {
@@ -206,12 +219,15 @@ usersRouter.patch('/:id', async (req: Request, res: Response) => {
     throw createError('No puedes cambiar tu propio rol', 400, 'VALIDATION_ERROR')
   }
 
-  const patch: { status?: string; role_id?: number; plan?: string | null } = {}
+  const patch: { status?: string; role_id?: number; plan?: string | null; notebooks_enabled?: boolean } = {}
   if (parsed.data.status) {
     patch.status = parsed.data.status
   }
   if (parsed.data.plan !== undefined) {
     patch.plan = parsed.data.plan
+  }
+  if (parsed.data.notebooks_enabled !== undefined) {
+    patch.notebooks_enabled = parsed.data.notebooks_enabled
   }
   if (parsed.data.role) {
     const role = await db('role').where({ name: parsed.data.role }).first()

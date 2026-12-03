@@ -11,6 +11,7 @@ const app = createApp()
 const ADMIN_EMAIL = 'u-admin-test@example.com'
 const TARGET_EMAIL = 'u-target-test@example.com'
 const PROMOTED_EMAIL = 'u-promoted-test@example.com'
+const extraEmails: string[] = []
 
 async function createUser(
   email: string,
@@ -44,7 +45,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db('refresh_token').del()
-  await db('user').whereIn('email', [ADMIN_EMAIL, TARGET_EMAIL, PROMOTED_EMAIL]).del()
+  await db('user')
+    .whereIn('email', [ADMIN_EMAIL, TARGET_EMAIL, PROMOTED_EMAIL, ...extraEmails])
+    .del()
   await db.destroy()
 })
 
@@ -120,5 +123,54 @@ describe('users admin', () => {
       .set('Origin', ORIGIN)
       .send({ role: 'SUPERADMIN' })
       .expect(400)
+  })
+})
+
+describe('cuadernos opcionales por usuario (KB-21)', () => {
+  it('crear sin notebooks_enabled queda activado por defecto', async () => {
+    const admin = await adminAgent()
+    const email = `u-nb-on-${Date.now().toString(36)}@example.com`
+    extraEmails.push(email)
+    const created = await admin
+      .post('/api/users')
+      .set('Origin', ORIGIN)
+      .send({ email, name: 'Nb On', role: 'USER' })
+      .expect(201)
+    expect(created.body.user.notebooks_enabled).toBe(true)
+  })
+
+  it('crear con notebooks_enabled false lo refleja, /me lo devuelve y el admin lo alterna', async () => {
+    const admin = await adminAgent()
+    const email = `u-nb-off-${Date.now().toString(36)}@example.com`
+    extraEmails.push(email)
+    const created = await admin
+      .post('/api/users')
+      .set('Origin', ORIGIN)
+      .send({ email, name: 'Nb Off', role: 'USER', notebooks_enabled: false })
+      .expect(201)
+    expect(created.body.user.notebooks_enabled).toBe(false)
+
+    const agent = request.agent(app)
+    await agent
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email, password: created.body.tempPassword })
+      .expect(200)
+    const me = await agent.get('/api/auth/me').expect(200)
+    expect(me.body.user.notebooks_enabled).toBe(false)
+
+    await admin
+      .patch(`/api/users/${created.body.user.id}`)
+      .set('Origin', ORIGIN)
+      .send({ notebooks_enabled: true })
+      .expect(200)
+    const meAfter = await agent.get('/api/auth/me').expect(200)
+    expect(meAfter.body.user.notebooks_enabled).toBe(true)
+
+    const list = await admin.get('/api/users').set('Origin', ORIGIN).expect(200)
+    const found = (list.body.users as { id: number; notebooks_enabled: boolean }[]).find(
+      (user) => user.id === created.body.user.id,
+    )
+    expect(found?.notebooks_enabled).toBe(true)
   })
 })

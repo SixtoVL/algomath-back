@@ -82,6 +82,7 @@ authRouter.post('/login', authLimiter, async (req: Request, res: Response) => {
       role: user.role,
       must_change_password: Boolean(user.must_change_password),
       plan: user.plan ?? null,
+      notebooks_enabled: Boolean(user.notebooks_enabled),
       status: user.status,
       created_at: user.created_at,
     },
@@ -176,6 +177,7 @@ authRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
       'user.avatar',
       'user.must_change_password',
       'user.plan',
+      'user.notebooks_enabled',
       'user.status',
       'user.created_at',
       'role.name as role',
@@ -185,5 +187,5 @@ authRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
   if (!user) {
     throw createError('No autenticado', 401, 'UNAUTHENTICATED')
   }
-  res.json({ user })
+  res.json({ user: { ...user, notebooks_enabled: Boolean(user.notebooks_enabled) } })
 })

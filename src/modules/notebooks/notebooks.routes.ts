@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import type { Request, Response } from 'express'
+import type { NextFunction, Request, Response } from 'express'
 import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAuth } from '../../middleware/auth.js'
@@ -212,6 +212,15 @@ async function findOwnedNotebook(userId: number, notebookId: string) {
 export const notebooksRouter = Router()
 
 notebooksRouter.use(requireAuth)
+
+notebooksRouter.use(async (req: Request, _res: Response, next: NextFunction) => {
+  const row = await db('user').select('notebooks_enabled').where({ id: req.user?.id }).first()
+  if (!row?.notebooks_enabled) {
+    next(createError('Cuadernos desactivados', 403, 'NOTEBOOKS_DISABLED'))
+    return
+  }
+  next()
+})
 
 notebooksRouter.get('/', async (req: Request, res: Response) => {
   const userId = await requireUserId(req)

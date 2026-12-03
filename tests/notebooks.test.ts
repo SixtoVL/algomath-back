@@ -140,6 +140,36 @@ describe('sesión y origen', () => {
   it('rechaza un cursor since inválido con 400', async () => {
     await getNotebooks(aliceCookies, 'ayer').expect(400)
   })
+
+  it('con notebooks_enabled apagado todos los métodos responden 403 y se recuperan al activarlo', async () => {
+    const email = `carol-${SUFFIX}@example.com`
+    OWN_USER_EMAILS.push(email)
+    const cookies = await createUser(email, 'USER')
+    await db('user').where({ email }).update({ notebooks_enabled: false })
+
+    const denied = await getNotebooks(cookies).expect(403)
+    expect(denied.body.error.code).toBe('NOTEBOOKS_DISABLED')
+    await request(app)
+      .put(`/api/notebooks/${NB_ONE}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send(metaBody())
+      .expect(403)
+    await request(app)
+      .put(`/api/notebooks/${NB_ONE}/pages/${PAGE_ONE}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send(pageBody())
+      .expect(403)
+    await request(app)
+      .delete(`/api/notebooks/${NB_ONE}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .expect(403)
+
+    await db('user').where({ email }).update({ notebooks_enabled: true })
+    await getNotebooks(cookies).expect(200)
+  })
 })
 
 describe('CRUD de cuadernos', () => {

@@ -112,7 +112,6 @@ afterAll(async () => {
       await storage.remove(file.storage_key).catch(() => undefined)
     }
   }
-  await db('refresh_token').del()
   await db('user').where('email', 'like', `%-%${SUFFIX}@example.com`).del()
   const { closePdfBrowser } = await import('../src/shared/pdf.js')
   await closePdfBrowser()

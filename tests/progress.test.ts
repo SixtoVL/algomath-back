@@ -121,7 +121,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db('note').where('slug', 'like', `%${SUFFIX}%`).del()
-  await db('refresh_token').del()
   await db('user').whereIn('email', OWN_USER_EMAILS).del()
   await db.destroy()
 })

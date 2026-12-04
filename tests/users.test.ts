@@ -44,7 +44,6 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await db('refresh_token').del()
   await db('user')
     .whereIn('email', [ADMIN_EMAIL, TARGET_EMAIL, PROMOTED_EMAIL, ...extraEmails])
     .del()

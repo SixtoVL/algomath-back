@@ -105,7 +105,6 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await db('refresh_token').del()
   await db('user').whereIn('email', OWN_USER_EMAILS).del()
   await db.destroy()
 })

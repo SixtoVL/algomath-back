@@ -37,6 +37,7 @@ const adminUpdateSchema = z.object({
   role: z.enum(['ADMIN', 'USER']).optional(),
   plan: z.enum(['MONTHLY', 'SEMESTRAL', 'ANNUAL']).nullable().optional(),
   notebooks_enabled: z.boolean().optional(),
+  max_devices: z.number().int().min(1).max(5).optional(),
 })
 
 function generateTempPassword(): string {
@@ -131,6 +132,7 @@ usersRouter.get('/', async (_req: Request, res: Response) => {
       'user.status',
       'user.plan',
       'user.notebooks_enabled',
+      'user.max_devices',
       'user.must_change_password',
       'user.created_at',
     )
@@ -179,6 +181,7 @@ usersRouter.post('/', async (req: Request, res: Response) => {
       'user.status',
       'user.plan',
       'user.notebooks_enabled',
+      'user.max_devices',
       'user.must_change_password',
     )
     .where({ 'user.id': userId })
@@ -219,7 +222,13 @@ usersRouter.patch('/:id', async (req: Request, res: Response) => {
     throw createError('No puedes cambiar tu propio rol', 400, 'VALIDATION_ERROR')
   }
 
-  const patch: { status?: string; role_id?: number; plan?: string | null; notebooks_enabled?: boolean } = {}
+  const patch: {
+    status?: string
+    role_id?: number
+    plan?: string | null
+    notebooks_enabled?: boolean
+    max_devices?: number
+  } = {}
   if (parsed.data.status) {
     patch.status = parsed.data.status
   }
@@ -228,6 +237,9 @@ usersRouter.patch('/:id', async (req: Request, res: Response) => {
   }
   if (parsed.data.notebooks_enabled !== undefined) {
     patch.notebooks_enabled = parsed.data.notebooks_enabled
+  }
+  if (parsed.data.max_devices !== undefined) {
+    patch.max_devices = parsed.data.max_devices
   }
   if (parsed.data.role) {
     const role = await db('role').where({ name: parsed.data.role }).first()

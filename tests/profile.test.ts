@@ -49,7 +49,6 @@ afterAll(async () => {
     await db('file').where({ storage_key: key }).del().catch(() => undefined)
     await new LocalStorageProvider(env.UPLOAD_DIR).remove(key).catch(() => undefined)
   }
-  await db('refresh_token').del()
   await db('user').where({ email: USER_EMAIL }).del()
   await db.destroy()
 })

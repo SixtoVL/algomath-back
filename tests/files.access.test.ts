@@ -124,7 +124,6 @@ afterAll(async () => {
   for (const key of ['publica.png', 'custom.png', 'privada.png', 'huerfana.png']) {
     await fs.rm(path.join(env.UPLOAD_DIR, `test-${SUFFIX}-${key}`), { force: true })
   }
-  await db('refresh_token').del()
   await db('user').where('email', 'like', `%${SUFFIX}@example.com`).del()
   await db.destroy()
 })

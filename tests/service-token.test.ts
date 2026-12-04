@@ -53,7 +53,6 @@ afterAll(async () => {
     await db('note_tag').whereIn('note_id', ids).del()
     await db('note').whereIn('id', ids).del()
   }
-  await db('refresh_token').del()
   await db('user').whereIn('email', [ADMIN_EMAIL, USER_EMAIL]).del()
   await db.destroy()
 })

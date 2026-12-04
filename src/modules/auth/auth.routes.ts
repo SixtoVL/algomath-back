@@ -73,6 +73,17 @@ authRouter.post('/login', authLimiter, async (req: Request, res: Response) => {
     { id: user.id, role: user.role, email: user.email },
     { userAgent: req.get('user-agent') ?? undefined, ip: req.ip },
   )
+  const activos = await db('refresh_token')
+    .where({ user_id: user.id })
+    .whereNull('revoked_at')
+    .where('expires_at', '>', new Date())
+    .orderBy('id', 'desc')
+    .pluck('id')
+  if (activos.length > user.max_devices) {
+    await db('refresh_token')
+      .whereIn('id', activos.slice(user.max_devices))
+      .update({ revoked_at: new Date() })
+  }
   res.json({
     user: {
       id: user.id,

@@ -14,6 +14,10 @@ const OWN_USER_EMAILS = [
   'victima-test@example.com',
   'reset-test@example.com',
   'voluntaria-test@example.com',
+  'dispositivos-test@example.com',
+  'dispositivos-rot-test@example.com',
+  'dispositivos-out-test@example.com',
+  'dispositivos-lim-test@example.com',
 ]
 
 async function createUser(
@@ -234,5 +238,104 @@ describe('auth', () => {
       .set('Origin', ORIGIN)
       .set('Cookie', oldRefresh as string)
       .expect(401)
+  })
+
+  async function loginDev(email: string, password: string): Promise<string[]> {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email, password })
+      .expect(200)
+    return res.headers['set-cookie'] as unknown as string[]
+  }
+
+  function refreshCookieOf(cookies: string[]): string {
+    const found = cookies
+      .map((part) => part.split(';')[0])
+      .find((part) => part.startsWith('refresh_token='))
+    expect(found).toBeDefined()
+    return found as string
+  }
+
+  function doRefresh(cookies: string[]) {
+    return request(app)
+      .post('/api/auth/refresh')
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+  }
+
+  it('un tercer login evicta la sesión más antigua: el 1ro falla al refrescar, el 2do y el 3ro siguen vivos', async () => {
+    await createUser('dispositivos-test@example.com', 'Clave1234!', 'USER')
+    const a = await loginDev('dispositivos-test@example.com', 'Clave1234!')
+    const b = await loginDev('dispositivos-test@example.com', 'Clave1234!')
+    const c = await loginDev('dispositivos-test@example.com', 'Clave1234!')
+
+    await doRefresh(a).expect(401)
+    await doRefresh(b).expect(200)
+    await doRefresh(c).expect(200)
+  })
+
+  it('rotar el refresh no consume cupo: tras refresh, un segundo dispositivo entra y ambos refrescan', async () => {
+    await createUser('dispositivos-rot-test@example.com', 'Clave1234!', 'USER')
+    const a = await loginDev('dispositivos-rot-test@example.com', 'Clave1234!')
+    const rotated = await doRefresh(a).expect(200)
+    const aRotated = rotated.headers['set-cookie'] as unknown as string[]
+
+    const b = await loginDev('dispositivos-rot-test@example.com', 'Clave1234!')
+
+    await doRefresh(aRotated).expect(200)
+    await doRefresh(b).expect(200)
+  })
+
+  it('logout libera el cupo y no afecta a las otras sesiones', async () => {
+    await createUser('dispositivos-out-test@example.com', 'Clave1234!', 'USER')
+    const a = await loginDev('dispositivos-out-test@example.com', 'Clave1234!')
+    const b = await loginDev('dispositivos-out-test@example.com', 'Clave1234!')
+
+    await request(app)
+      .post('/api/auth/logout')
+      .set('Origin', ORIGIN)
+      .set('Cookie', refreshCookieOf(b))
+      .expect(200)
+
+    await doRefresh(a).expect(200)
+    const c = await loginDev('dispositivos-out-test@example.com', 'Clave1234!')
+    await doRefresh(c).expect(200)
+  })
+
+  it('el admin cambia max_devices: con 1, el segundo login evicta al primero; fuera de 1-5 responde 400', async () => {
+    await createUser('dispositivos-lim-test@example.com', 'Clave1234!', 'USER')
+    const target = await db('user')
+      .where({ email: 'dispositivos-lim-test@example.com' })
+      .first()
+
+    const admin = request.agent(app)
+    await admin
+      .post('/api/auth/login')
+      .set('Origin', ORIGIN)
+      .send({ email: 'admin-test@example.com', password: 'Admin1234!' })
+      .expect(200)
+
+    await admin
+      .patch(`/api/users/${target.id}`)
+      .set('Origin', ORIGIN)
+      .send({ max_devices: 1 })
+      .expect(200)
+
+    const d1 = await loginDev('dispositivos-lim-test@example.com', 'Clave1234!')
+    const d2 = await loginDev('dispositivos-lim-test@example.com', 'Clave1234!')
+    await doRefresh(d1).expect(401)
+    await doRefresh(d2).expect(200)
+
+    await admin
+      .patch(`/api/users/${target.id}`)
+      .set('Origin', ORIGIN)
+      .send({ max_devices: 0 })
+      .expect(400)
+    await admin
+      .patch(`/api/users/${target.id}`)
+      .set('Origin', ORIGIN)
+      .send({ max_devices: 6 })
+      .expect(400)
   })
 })

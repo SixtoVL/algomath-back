@@ -115,7 +115,6 @@ afterAll(async () => {
     await db('note').whereIn('id', ids).del()
   }
   await db('file').where('storage_key', 'like', `test-${SUFFIX}%`).del()
-  await db('refresh_token').del()
   await db('user').where('email', 'like', `%-%${SUFFIX}@example.com`).del()
   await db.destroy()
 })

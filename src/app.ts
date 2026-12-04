@@ -4,7 +4,7 @@ import express from 'express'
 import type { Express } from 'express'
 import helmet from 'helmet'
 import { env } from './config/env.js'
-import { requireOrigin } from './middleware/auth.js'
+import { requireOrigin, serviceTokenAuth } from './middleware/auth.js'
 import { errorHandler, notFoundHandler, requestId } from './middleware/errors.js'
 import { globalLimiter } from './middleware/rateLimit.js'
 import { adminRouter } from './modules/admin/admin.routes.js'
@@ -30,6 +30,7 @@ export function createApp(): Express {
   app.use(cookieParser())
   app.use(requestId)
   app.use(globalLimiter)
+  app.use(serviceTokenAuth)
   app.use(requireOrigin)
 
   app.use('/api/auth', authRouter)

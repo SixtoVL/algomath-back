@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
+import { generateToken, hashToken } from '../../shared/tokens.js'
 import { getTopicSections } from '../sections/sections.routes.js'
 
 const listQuerySchema = z.object({
@@ -107,6 +108,37 @@ adminRouter.get('/courses/:slug', async (req: Request, res: Response) => {
 adminRouter.get('/tags', async (_req: Request, res: Response) => {
   const tags = await db('tag').select('tag.name', 'tag.slug').orderBy('tag.name', 'asc')
   return res.json({ tags })
+})
+
+adminRouter.post('/service-token', async (req: Request, res: Response) => {
+  const token = generateToken(32)
+  const createdAt = new Date()
+  await db('user')
+    .where({ id: req.user?.id })
+    .update({ service_token_hash: hashToken(token), service_token_created_at: createdAt })
+  return res.status(201).json({ token, created_at: createdAt })
+})
+
+adminRouter.get('/service-token', async (req: Request, res: Response) => {
+  const row = await db('user')
+    .select('service_token_hash', 'service_token_created_at')
+    .where({ id: req.user?.id })
+    .first()
+  return res.json({
+    active: Boolean(row?.service_token_hash),
+    created_at: row?.service_token_created_at ?? null,
+  })
+})
+
+adminRouter.delete('/service-token', async (req: Request, res: Response) => {
+  const deleted = await db('user')
+    .where({ id: req.user?.id })
+    .whereNotNull('service_token_hash')
+    .update({ service_token_hash: null, service_token_created_at: null })
+  if (deleted === 0) {
+    throw createError('Sin token de servicio que revocar', 404, 'NOT_FOUND')
+  }
+  return res.status(204).end()
 })
 
 const PLAN_PRICES: Record<string, number> = {

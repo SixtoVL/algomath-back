@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { env } from '../../config/env.js'
 import { optionalAuth, requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
-import { assertFileReadable, fileGate, fileReferenceCount } from '../../shared/access.js'
+import { assertFileReadable, fileGate, fileLocations } from '../../shared/access.js'
 import { db } from '../../db/knex.js'
 import { LocalStorageProvider } from '../../shared/storage.js'
 
@@ -96,16 +96,20 @@ filesRouter.get('/', requireAuth, requireAdmin, async (_req: Request, res: Respo
       size: number
       created_at: Date
       uploaded_by_name: string | null
-    }) => ({
-      id: row.id,
-      name: row.original_name,
-      url: `/api/files/${encodeURIComponent(row.storage_key)}`,
-      mime: row.mime,
-      size: row.size,
-      created_at: row.created_at,
-      uploaded_by_name: row.uploaded_by_name,
-      in_use: (await fileReferenceCount(row.storage_key)) > 0,
-    })),
+    }) => {
+      const locations = await fileLocations(row.storage_key)
+      return {
+        id: row.id,
+        name: row.original_name,
+        url: `/api/files/${encodeURIComponent(row.storage_key)}`,
+        mime: row.mime,
+        size: row.size,
+        created_at: row.created_at,
+        uploaded_by_name: row.uploaded_by_name,
+        locations,
+        in_use: locations.length > 0,
+      }
+    }),
   )
   return res.json({ files })
 })
@@ -122,13 +126,6 @@ filesRouter.delete(
     const row = await db('file').where({ id }).first()
     if (!row) {
       throw createError('Archivo inexistente', 404, 'NOT_FOUND')
-    }
-    if ((await fileReferenceCount(row.storage_key)) > 0) {
-      throw createError(
-        'El archivo está en uso por un curso o tema. Quítalo de ahí antes de eliminarlo.',
-        409,
-        'FILE_IN_USE',
-      )
     }
     await storage.remove(row.storage_key).catch(() => undefined)
     await db('file').where({ id }).del()

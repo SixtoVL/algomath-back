@@ -7,7 +7,7 @@ import { env } from '../../config/env.js'
 import { db } from '../../db/knex.js'
 import { requireAdmin, requireAuth } from '../../middleware/auth.js'
 import { createError } from '../../middleware/errors.js'
-import { fileReferenceCount } from '../../shared/access.js'
+import { fileLocations } from '../../shared/access.js'
 import { hashPassword } from '../../shared/passwords.js'
 import { LocalStorageProvider } from '../../shared/storage.js'
 
@@ -52,8 +52,8 @@ function avatarStorageKey(avatar: string | null | undefined): string | null {
 async function removeAvatarFile(avatar: string | null | undefined): Promise<void> {
   const key = avatarStorageKey(avatar)
   if (!key) return
-  const references = await fileReferenceCount(key).catch(() => 1)
-  if (references === 0) {
+  const locations = await fileLocations(key).catch(() => null)
+  if (locations && locations.length === 0) {
     await storage.remove(key).catch(() => undefined)
     await db('file').where({ storage_key: key }).del().catch(() => undefined)
   }

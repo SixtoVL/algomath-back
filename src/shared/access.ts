@@ -157,18 +157,68 @@ export function assertFileReadable(
   throw createError('Archivo inexistente', 404, 'NOT_FOUND')
 }
 
-// Cuántas referencias activas tiene un archivo (portadas + payloads de
-// secciones). Es la misma búsqueda que fileGate, expuesta para el gestor
-// de archivos: un archivo en uso no se puede eliminar.
-export async function fileReferenceCount(storageKey: string): Promise<number> {
+const SECTION_KIND_LABELS: Record<string, string> = {
+  IMAGE: 'Imagen',
+  PDF: 'PDF',
+  CAROUSEL: 'Carrusel',
+}
+
+export async function fileLocations(storageKey: string): Promise<string[]> {
   const like = `%${escapeLike(storageKey)}%`
+  const url = `/api/files/${encodeURIComponent(storageKey)}`
+  const locations: string[] = []
+
+  const avatars = await db('user').select('name').where('avatar', url)
+  for (const row of avatars as { name: string }[]) {
+    locations.push(`Foto de perfil de "${row.name}"`)
+  }
+
   const covers = await db('note')
-    .count('* as n')
+    .select('note.title')
     .whereRaw('note.cover_image LIKE ? ESCAPE ?', [like, '\\'])
     .whereNull('note.deleted_at')
+  for (const row of covers as { title: string }[]) {
+    locations.push(`Portada · Curso "${row.title}"`)
+  }
+
   const sections = await db('topic_section')
-    .count('* as n')
-    .whereRaw("topic_section.payload LIKE ? ESCAPE ?", [like, '\\'])
-  return Number((covers as { n: string | number }[])[0]?.n ?? 0) +
-    Number((sections as { n: string | number }[])[0]?.n ?? 0)
+    .select('topic_section.kind', 'topic_section.topic_id')
+    .whereRaw('topic_section.payload LIKE ? ESCAPE ?', [like, '\\'])
+  if (sections.length > 0) {
+    const topicRows = await db('topic')
+      .join('note', 'note.id', 'topic.note_id')
+      .select(
+        'topic.id as topic_id',
+        'topic.title as topic_title',
+        'note.title as note_title',
+      )
+      .whereIn(
+        'topic.id',
+        sections.map((row: { topic_id: number }) => row.topic_id),
+      )
+      .whereNull('note.deleted_at')
+    const topicById = new Map(
+      topicRows.map((row: { topic_id: number; topic_title: string; note_title: string }) => [
+        row.topic_id,
+        row,
+      ]),
+    )
+    for (const section of sections as { kind: string; topic_id: number }[]) {
+      const topic = topicById.get(section.topic_id)
+      if (!topic) continue
+      const label = SECTION_KIND_LABELS[section.kind] ?? 'Sección'
+      locations.push(`${label} · Tema "${topic.topic_title}" · Curso "${topic.note_title}"`)
+    }
+  }
+
+  const topicPdfs = await db('topic')
+    .join('note', 'note.id', 'topic.note_id')
+    .select('topic.title as topic_title', 'note.title as note_title')
+    .whereRaw('topic.pdf_url LIKE ? ESCAPE ?', [like, '\\'])
+    .whereNull('note.deleted_at')
+  for (const row of topicPdfs as { topic_title: string; note_title: string }[]) {
+    locations.push(`PDF del tema "${row.topic_title}" · Curso "${row.note_title}"`)
+  }
+
+  return [...new Set(locations)]
 }

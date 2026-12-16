@@ -82,6 +82,10 @@ beforeAll(async () => {
   await makeFile(`test-${SUFFIX}-custom.png`)
   await makeFile(`test-${SUFFIX}-privada.png`)
   await makeFile(`test-${SUFFIX}-huerfana.png`)
+  await makeFile(`test-${SUFFIX}-avatar.png`)
+  await db('user')
+    .where({ email: `user-${SUFFIX}@example.com` })
+    .update({ avatar: `/api/files/test-${SUFFIX}-avatar.png` })
 
   const makeSection = async (noteId: number, key: string) => {
     const [topicId] = await db('topic').insert({
@@ -121,7 +125,7 @@ afterAll(async () => {
     await db('note').whereIn('id', ids).del()
   }
   await db('file').where('storage_key', 'like', `test-${SUFFIX}%`).del()
-  for (const key of ['publica.png', 'custom.png', 'privada.png', 'huerfana.png']) {
+  for (const key of ['publica.png', 'custom.png', 'privada.png', 'huerfana.png', 'avatar.png']) {
     await fs.rm(path.join(env.UPLOAD_DIR, `test-${SUFFIX}-${key}`), { force: true })
   }
   await db('user').where('email', 'like', `%${SUFFIX}@example.com`).del()
@@ -170,7 +174,7 @@ describe('candado de archivos', () => {
 })
 
 describe('gestor de archivos (ADM-13)', () => {
-  it('listado: anónimo 401, user 403, admin 200 con in_use correcto', async () => {
+  it('listado: anónimo 401, user 403, admin 200 con in_use y locations', async () => {
     await request(app).get('/api/files').expect(401)
     const userCookies = await login(`user-${SUFFIX}@example.com`)
     await request(app).get('/api/files').set('Cookie', userCookies).expect(403)
@@ -180,28 +184,40 @@ describe('gestor de archivos (ADM-13)', () => {
       name: string
       url: string
       in_use: boolean
+      locations: string[]
     }[]
     const findByUrl = (key: string) =>
       files.find((f) => f.url === `/api/files/test-${SUFFIX}-${key}`)
     expect(findByUrl('publica.png')?.in_use).toBeTruthy()
+    expect(findByUrl('publica.png')?.locations).toContain(
+      `Imagen · Tema "Tema test-${SUFFIX}-publica.png" · Curso "publico-${SUFFIX}"`,
+    )
     expect(findByUrl('custom.png')?.in_use).toBeTruthy()
     expect(findByUrl('privada.png')?.in_use).toBeTruthy()
     expect(findByUrl('huerfana.png')?.in_use).toBeFalsy()
+    expect(findByUrl('huerfana.png')?.locations).toEqual([])
+    expect(findByUrl('avatar.png')?.in_use).toBeTruthy()
+    expect(findByUrl('avatar.png')?.locations).toContain(
+      `Foto de perfil de "user-${SUFFIX}"`,
+    )
   })
 
-  it('borrar en uso → 409 y el archivo sigue', async () => {
+  it('borrar en uso → 200 y desaparece de disco y de la tabla', async () => {
     const adminCookies = await login(`admin-${SUFFIX}@example.com`)
-    const row = await db('file')
-      .where({ storage_key: `test-${SUFFIX}-publica.png` })
-      .first()
-    const res = await request(app)
+    const key = `test-${SUFFIX}-publica.png`
+    const row = await db('file').where({ storage_key: key }).first()
+    await request(app)
       .delete(`/api/files/${row.id}`)
       .set('Origin', ORIGIN)
       .set('Cookie', adminCookies)
-      .expect(409)
-    expect(res.body.error.code).toBe('FILE_IN_USE')
-    const still = await db('file').where({ id: row.id }).first()
-    expect(still).toBeTruthy()
+      .expect(200)
+    const gone = await db('file').where({ id: row.id }).first()
+    expect(gone).toBeUndefined()
+    await expect(fs.access(path.join(env.UPLOAD_DIR, key))).rejects.toThrow()
+    const section = await db('topic_section')
+      .whereRaw('payload LIKE ?', [`%${key}%`])
+      .first()
+    expect(section).toBeTruthy()
   })
 
   it('borrar huérfano → 200 y desaparece de disco y de la tabla', async () => {

@@ -338,6 +338,111 @@ describe('secciones admin', () => {
     await db('topic_section').where({ id: section.id }).del()
     await db('file').where({ storage_key: `test-${SUFFIX}/imagen2.png` }).del()
   })
+
+  it('FLASHCARD: crea tarjetas, indexa en search, valida y hace PATCH', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    const section = await createSection(cookies, {
+      kind: 'FLASHCARD',
+      cards: [
+        { front: '¿Qué es una derivada?', back: 'Tasa de cambio instantánea' },
+        { front: '¿Qué es un límite?', back: 'Valor al que tiende una función' },
+      ],
+      title: 'Repaso de conceptos',
+    })
+    expect(section.kind).toBe('FLASHCARD')
+    const created = await db('topic_section').where({ id: section.id }).first()
+    const createdPayload =
+      typeof created.payload === 'string' ? JSON.parse(created.payload) : created.payload
+    expect(createdPayload.cards).toHaveLength(2)
+    expect(createdPayload.title).toBe('Repaso de conceptos')
+    const topic = await db('topic').where({ slug: TOPIC }).first()
+    expect(topic.search_text).toContain('Tasa de cambio instantánea')
+
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'FLASHCARD', cards: [] })
+      .expect(400)
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'FLASHCARD', cards: [{ front: 'x', back: '' }] })
+      .expect(400)
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ cards: [{ front: 'Frente nuevo', back: 'Reverso nuevo' }], title: null })
+      .expect(200)
+    const edited = await db('topic_section').where({ id: section.id }).first()
+    const editedPayload =
+      typeof edited.payload === 'string' ? JSON.parse(edited.payload) : edited.payload
+    expect(editedPayload.cards).toHaveLength(1)
+    expect(editedPayload.cards[0].front).toBe('Frente nuevo')
+    expect(editedPayload.title).toBe(null)
+
+    await db('topic_section').where({ id: section.id }).del()
+  })
+
+  it('EXAM: crea con defaults (pass 60, shuffle false), valida y hace PATCH', async () => {
+    const cookies = await login(`admin-${SUFFIX}@example.com`)
+    const section = await createSection(cookies, {
+      kind: 'EXAM',
+      questions: [
+        { q: 'Examen: ¿2+2?', options: ['3', '4'], answer: 1, explanation: 'Suma básica' },
+        { q: 'Examen: ¿3+3?', options: ['5', '6'], answer: 1 },
+      ],
+      title: 'Examen parcial',
+    })
+    expect(section.kind).toBe('EXAM')
+    const created = await db('topic_section').where({ id: section.id }).first()
+    const createdPayload =
+      typeof created.payload === 'string' ? JSON.parse(created.payload) : created.payload
+    expect(createdPayload.questions).toHaveLength(2)
+    expect(createdPayload.passScore).toBe(60)
+    expect(createdPayload.shuffle).toBe(false)
+    expect(createdPayload.title).toBe('Examen parcial')
+    const topic = await db('topic').where({ slug: TOPIC }).first()
+    expect(topic.search_text).toContain('Examen: ¿2+2?')
+
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'EXAM', questions: [{ q: 'Q?', options: ['a', 'b'], answer: 1 }], passScore: 150 })
+      .expect(400)
+    await request(app)
+      .post(`/api/courses/${COURSE}/${TOPIC}/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ kind: 'EXAM', questions: [] })
+      .expect(400)
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ passScore: 80, shuffle: true })
+      .expect(200)
+    const edited = await db('topic_section').where({ id: section.id }).first()
+    const editedPayload =
+      typeof edited.payload === 'string' ? JSON.parse(edited.payload) : edited.payload
+    expect(editedPayload.passScore).toBe(80)
+    expect(editedPayload.shuffle).toBe(true)
+    expect(editedPayload.questions).toHaveLength(2)
+
+    await request(app)
+      .patch(`/api/courses/${COURSE}/${TOPIC}/sections/${section.id}`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send({ passScore: -5 })
+      .expect(400)
+
+    await db('topic_section').where({ id: section.id }).del()
+  })
 })
 
 describe('secciones públicas', () => {
@@ -399,5 +504,40 @@ describe('secciones públicas', () => {
     expect(carousel?.payload.images).toHaveLength(2)
     expect(carousel?.payload.images?.[0].caption).toBe('Lámina A')
     await db('topic_section').where({ id: section.id }).del()
+  })
+
+  it('FLASHCARD y EXAM exponen payload completo en el detalle público', async () => {
+    const adminCookies = await login(`admin-${SUFFIX}@example.com`)
+    const userCookies = await login(`user-${SUFFIX}@example.com`)
+    const cards = await createSection(adminCookies, {
+      kind: 'FLASHCARD',
+      cards: [{ front: 'Frente público', back: 'Reverso público' }],
+    })
+    const exam = await createSection(adminCookies, {
+      kind: 'EXAM',
+      questions: [{ q: 'Pregunta pública', options: ['a', 'b'], answer: 0 }],
+      passScore: 75,
+      shuffle: true,
+    })
+    const res = await request(app)
+      .get(`/api/courses/${COURSE}/${TOPIC}`)
+      .set('Cookie', userCookies)
+      .expect(200)
+    const sections = res.body.topic.sections as {
+      id: number
+      kind: string
+      payload: Record<string, unknown>
+    }[]
+    const cardsSection = sections.find((s) => s.id === cards.id)
+    expect(cardsSection?.kind).toBe('FLASHCARD')
+    expect(cardsSection?.payload.cards).toEqual([
+      { front: 'Frente público', back: 'Reverso público' },
+    ])
+    const examSection = sections.find((s) => s.id === exam.id)
+    expect(examSection?.kind).toBe('EXAM')
+    expect(examSection?.payload.questions).toHaveLength(1)
+    expect(examSection?.payload.passScore).toBe(75)
+    expect(examSection?.payload.shuffle).toBe(true)
+    await db('topic_section').whereIn('id', [cards.id, exam.id]).del()
   })
 })

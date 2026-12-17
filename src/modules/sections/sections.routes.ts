@@ -10,8 +10,11 @@ import { renderMarkdown } from '../../shared/markdown.js'
 // Secciones ordenadas por tema (SEC). Cada sección es un bloque con su tipo:
 // TEXT (markdown → html derivado), IMAGE / PDF (archivos internos subidos
 // con el flujo existente), VIDEO (URL embebida con allowlist), QUIZ
-// (preguntas con corrección local, sin tabla de resultados) y CAROUSEL
-// (galería deslizable de 1–20 imágenes internas con caption opcional).
+// (preguntas con corrección local, sin tabla de resultados), CAROUSEL
+// (galería deslizable de 1–20 imágenes internas con caption opcional),
+// FLASHCARD (tarjetas frente/reverso para repaso local) y EXAM (preguntas
+// con nota final local: umbral de aprobado y mezcla opcional; sin envío
+// de resultados al servidor).
 // topic.content_html/search_text se mantienen como derivados del conjunto
 // para no tocar el buscador FULLTEXT ni el PDF automático legacy.
 
@@ -72,6 +75,13 @@ const carouselSlideSchema = z.object({
 
 const carouselImagesSchema = z.array(carouselSlideSchema).min(1).max(20)
 
+const flashcardSchema = z.object({
+  front: z.string().trim().min(1).max(2000),
+  back: z.string().trim().min(1).max(2000),
+})
+
+const flashcardsSchema = z.array(flashcardSchema).min(1).max(50)
+
 const sectionPayloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('TEXT'), markdown: z.string().min(1), title: sectionTitle }),
   z.object({
@@ -96,6 +106,18 @@ const sectionPayloadSchema = z.discriminatedUnion('kind', [
     images: carouselImagesSchema,
     title: sectionTitle,
   }),
+  z.object({
+    kind: z.literal('FLASHCARD'),
+    cards: flashcardsSchema,
+    title: sectionTitle,
+  }),
+  z.object({
+    kind: z.literal('EXAM'),
+    questions: z.array(quizQuestionSchema).min(1).max(30),
+    passScore: z.number().int().min(0).max(100).default(60),
+    shuffle: z.boolean().default(false),
+    title: sectionTitle,
+  }),
 ])
 
 const sectionPatchSchema = z
@@ -104,8 +126,11 @@ const sectionPatchSchema = z
     url: z.string().trim().min(1).max(500).optional(),
     caption: z.string().trim().max(500).nullable().optional(),
     title: z.string().trim().min(1).max(120).nullable().optional(),
-    questions: z.array(quizQuestionSchema).min(1).max(10).optional(),
+    questions: z.array(quizQuestionSchema).min(1).max(30).optional(),
     images: carouselImagesSchema.optional(),
+    cards: flashcardsSchema.optional(),
+    passScore: z.number().int().min(0).max(100).optional(),
+    shuffle: z.boolean().optional(),
   })
   .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
     message: 'Nada que actualizar',
@@ -184,7 +209,7 @@ export async function refreshTopicDerived(topicId: number): Promise<void> {
       await db('topic_section').where({ id: row.id }).update({ payload: JSON.stringify(payload) })
       htmlParts.push(derived.content_html)
       searchParts.push(derived.search_text)
-    } else if (row.kind === 'QUIZ') {
+    } else if (row.kind === 'QUIZ' || row.kind === 'EXAM') {
       const questions = Array.isArray(payload.questions)
         ? (payload.questions as { q?: unknown; options?: unknown }[])
         : []
@@ -195,6 +220,12 @@ export async function refreshTopicDerived(topicId: number): Promise<void> {
             if (typeof option === 'string') searchParts.push(option)
           }
         }
+      }
+    } else if (row.kind === 'FLASHCARD' && Array.isArray(payload.cards)) {
+      const cards = payload.cards as { front?: unknown; back?: unknown }[]
+      for (const card of cards) {
+        if (typeof card.front === 'string') searchParts.push(card.front)
+        if (typeof card.back === 'string') searchParts.push(card.back)
       }
     } else if (row.kind === 'IMAGE' && typeof payload.caption === 'string') {
       searchParts.push(payload.caption)
@@ -298,6 +329,8 @@ sectionsRouter.patch(
       PDF: ['url', 'title'],
       QUIZ: ['questions', 'title'],
       CAROUSEL: ['images', 'title'],
+      FLASHCARD: ['cards', 'title'],
+      EXAM: ['questions', 'passScore', 'shuffle', 'title'],
     }
     const payload = parsePayload(row.payload)
     for (const [key, value] of Object.entries(parsed.data)) {
@@ -337,6 +370,24 @@ sectionsRouter.patch(
     }
     if (kind === 'QUIZ') {
       const check = z.array(quizQuestionSchema).min(1).max(10).safeParse(payload.questions)
+      if (!check.success) {
+        throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+      }
+    }
+    if (kind === 'EXAM') {
+      const questionsCheck = z
+        .array(quizQuestionSchema)
+        .min(1)
+        .max(30)
+        .safeParse(payload.questions)
+      const passCheck = z.number().int().min(0).max(100).default(60).safeParse(payload.passScore)
+      const shuffleCheck = z.boolean().default(false).safeParse(payload.shuffle)
+      if (!questionsCheck.success || !passCheck.success || !shuffleCheck.success) {
+        throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+      }
+    }
+    if (kind === 'FLASHCARD' && payload.cards !== undefined) {
+      const check = flashcardsSchema.safeParse(payload.cards)
       if (!check.success) {
         throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
       }

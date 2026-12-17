@@ -232,3 +232,101 @@ describe('GET /api/progress/summary', () => {
     await request(app).get('/api/progress/summary').expect(401)
   })
 })
+
+describe('GET/PUT /api/progress/sections/:sectionId/answers (examen)', () => {
+  let examSectionId: number
+
+  beforeAll(async () => {
+    const note = await db('note').where({ slug: courseSlug }).first()
+    await db('topic').insert({
+      note_id: note.id,
+      title: 'Tema examen',
+      slug: 'tema-examen',
+      content_md: '',
+      content_html: '',
+      search_text: '',
+      sort_order: 2,
+    })
+    const created = await request(app)
+      .post(`/api/courses/${courseSlug}/tema-examen/sections`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', adminCookies)
+      .send({
+        kind: 'EXAM',
+        questions: [
+          { q: 'P1?', options: ['a', 'b'], answer: 0 },
+          { q: 'P2?', options: ['a', 'b', 'c'], answer: 2 },
+        ],
+      })
+      .expect(201)
+    examSectionId = created.body.section.id as number
+  })
+
+  function putAnswers(body: unknown, cookies: string[]) {
+    return request(app)
+      .put(`/api/progress/sections/${examSectionId}/answers`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', cookies)
+      .send(body)
+  }
+
+  function getAnswers(cookies: string[]) {
+    return request(app)
+      .get(`/api/progress/sections/${examSectionId}/answers`)
+      .set('Cookie', cookies)
+  }
+
+  it('guarda respuestas con order, las devuelve y el segundo envío sobreescribe', async () => {
+    await putAnswers({ answers: [0, 2], order: [1, 0] }, aliceCookies).expect(204)
+    const first = await getAnswers(aliceCookies).expect(200)
+    expect(first.body.attempt.answers).toEqual([0, 2])
+    expect(first.body.attempt.order).toEqual([1, 0])
+    expect(first.body.attempt.updatedAt).toBeTruthy()
+
+    await putAnswers({ answers: [1, null] }, aliceCookies).expect(204)
+    const second = await getAnswers(aliceCookies).expect(200)
+    expect(second.body.attempt.answers).toEqual([1, null])
+    expect(second.body.attempt.order).toBe(null)
+
+    const bob = await getAnswers(bobCookies).expect(200)
+    expect(bob.body.attempt).toBe(null)
+  })
+
+  it('validaciones: 401 sin sesión, 404 inexistente, 400 no-EXAM/cuerpo inválido', async () => {
+    await request(app)
+      .put(`/api/progress/sections/${examSectionId}/answers`)
+      .set('Origin', ORIGIN)
+      .send({ answers: [0, 0] })
+      .expect(401)
+    await request(app).get(`/api/progress/sections/${examSectionId}/answers`).expect(401)
+
+    await request(app)
+      .put('/api/progress/sections/999999/answers')
+      .set('Origin', ORIGIN)
+      .set('Cookie', aliceCookies)
+      .send({ answers: [0, 0] })
+      .expect(404)
+    await request(app)
+      .get('/api/progress/sections/999999/answers')
+      .set('Cookie', aliceCookies)
+      .expect(404)
+
+    await request(app)
+      .put(`/api/progress/sections/${sectionIds[0]}/answers`)
+      .set('Origin', ORIGIN)
+      .set('Cookie', aliceCookies)
+      .send({ answers: [0] })
+      .expect(400)
+    const textSection = await request(app)
+      .get(`/api/progress/sections/${sectionIds[0]}/answers`)
+      .set('Cookie', aliceCookies)
+      .expect(200)
+    expect(textSection.body.attempt).toBe(null)
+
+    await putAnswers({ answers: [0] }, aliceCookies).expect(400)
+    await putAnswers({ answers: [0, 5] }, aliceCookies).expect(400)
+    await putAnswers({ answers: [0, 1], order: [0, 0] }, aliceCookies).expect(400)
+    await putAnswers({ answers: [0, 1], order: [0, 2] }, aliceCookies).expect(400)
+    await putAnswers({ answers: ['a', 'b'] }, aliceCookies).expect(400)
+  })
+})

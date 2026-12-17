@@ -7,6 +7,53 @@ import { createError } from '../../middleware/errors.js'
 
 const completionSchema = z.object({ completed: z.boolean() })
 
+const examAnswersSchema = z.object({
+  answers: z.array(z.number().int().min(0).nullable()).min(1).max(30),
+  order: z.array(z.number().int().min(0)).min(1).max(30).optional(),
+})
+
+interface StoredAttempt {
+  answers: (number | null)[]
+  order: number[] | null
+}
+
+function parseAttempt(raw: unknown): StoredAttempt | null {
+  let payload: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      payload = JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  if (!payload || typeof payload !== 'object') return null
+  const data = payload as { answers?: unknown; order?: unknown }
+  if (!Array.isArray(data.answers)) return null
+  return {
+    answers: data.answers as (number | null)[],
+    order: Array.isArray(data.order) ? (data.order as number[]) : null,
+  }
+}
+
+function matchesQuestions(
+  answers: (number | null)[],
+  order: number[] | undefined,
+  questions: unknown,
+): boolean {
+  if (!Array.isArray(questions) || questions.length !== answers.length) return false
+  for (const [index, answer] of answers.entries()) {
+    if (answer === null) continue
+    const question = questions[index] as { options?: unknown }
+    if (!Array.isArray(question?.options) || answer >= question.options.length) return false
+  }
+  if (order) {
+    if (order.length !== answers.length) return false
+    if (new Set(order).size !== order.length) return false
+    if (!order.every((value) => value < answers.length)) return false
+  }
+  return true
+}
+
 interface TopicProgressEntry {
   topicId: number
   slug: string
@@ -121,6 +168,94 @@ progressRouter.put('/sections/:sectionId', requireAuth, async (req: Request, res
   }
   return res.status(204).end()
 })
+
+progressRouter.put(
+  '/sections/:sectionId/answers',
+  requireAuth,
+  async (req: Request, res: Response) => {
+    const parsed = examAnswersSchema.safeParse(req.body)
+    if (!parsed.success) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const userId = await requireUserId(req)
+    const sectionId = Number(req.params.sectionId)
+    if (!Number.isInteger(sectionId) || sectionId <= 0) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    const section = await db('topic_section')
+      .select('topic_section.id', 'topic_section.kind', 'topic_section.payload')
+      .where({ id: sectionId })
+      .first()
+    if (!section) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    if (section.kind !== 'EXAM') {
+      throw createError('La sección no es un examen', 400, 'VALIDATION_ERROR')
+    }
+    const storedPayload =
+      typeof section.payload === 'string' ? JSON.parse(section.payload) : section.payload
+    const questions = (storedPayload as { questions?: unknown } | null)?.questions
+    if (!matchesQuestions(parsed.data.answers, parsed.data.order, questions)) {
+      throw createError('Datos inválidos', 400, 'VALIDATION_ERROR')
+    }
+    const payload = JSON.stringify({
+      answers: parsed.data.answers,
+      order: parsed.data.order ?? null,
+    })
+    const existing = await db('user_section_answer')
+      .where({ user_id: userId, section_id: sectionId })
+      .first()
+    if (existing) {
+      await db('user_section_answer')
+        .where({ id: existing.id })
+        .update({ payload, updated_at: db.fn.now() })
+    } else {
+      await db('user_section_answer').insert({
+        user_id: userId,
+        section_id: sectionId,
+        payload,
+      })
+    }
+    return res.status(204).end()
+  },
+)
+
+progressRouter.get(
+  '/sections/:sectionId/answers',
+  requireAuth,
+  async (req: Request, res: Response) => {
+    const userId = await requireUserId(req)
+    const sectionId = Number(req.params.sectionId)
+    if (!Number.isInteger(sectionId) || sectionId <= 0) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    const section = await db('topic_section')
+      .select('topic_section.id', 'topic_section.kind')
+      .where({ id: sectionId })
+      .first()
+    if (!section) {
+      throw createError('Sección inexistente', 404, 'NOT_FOUND')
+    }
+    if (section.kind !== 'EXAM') {
+      return res.json({ attempt: null })
+    }
+    const row = await db('user_section_answer')
+      .select('user_section_answer.payload', 'user_section_answer.updated_at')
+      .where({ user_id: userId, section_id: sectionId })
+      .first()
+    const attempt = row ? parseAttempt(row.payload) : null
+    if (!attempt) {
+      return res.json({ attempt: null })
+    }
+    return res.json({
+      attempt: {
+        answers: attempt.answers,
+        order: attempt.order,
+        updatedAt: row.updated_at,
+      },
+    })
+  },
+)
 
 progressRouter.put('/topics/:topicId', requireAuth, async (req: Request, res: Response) => {
   const parsed = completionSchema.safeParse(req.body)

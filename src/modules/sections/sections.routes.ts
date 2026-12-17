@@ -13,8 +13,9 @@ import { renderMarkdown } from '../../shared/markdown.js'
 // (preguntas con corrección local, sin tabla de resultados), CAROUSEL
 // (galería deslizable de 1–20 imágenes internas con caption opcional),
 // FLASHCARD (tarjetas frente/reverso para repaso local) y EXAM (preguntas
-// con nota final local: umbral de aprobado y mezcla opcional; sin envío
-// de resultados al servidor).
+// con nota final local: umbral de aprobado y mezcla opcional; las
+// respuestas del alumno se guardan por usuario en `user_section_answer`
+// vía el módulo progress, no en el payload de la sección).
 // topic.content_html/search_text se mantienen como derivados del conjunto
 // para no tocar el buscador FULLTEXT ni el PDF automático legacy.
 
